@@ -21,6 +21,16 @@ def file_hash(path: Path) -> bytes:
         return hashlib.file_digest(source, "sha256").digest()
 
 
+def shortcut_icon(path: Path) -> Path:
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    command = ("[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+               "(New-Object -ComObject WScript.Shell).CreateShortcut($env:MUSICRATING_TEST_SHORTCUT).IconLocation")
+    result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", command],
+                            env={**os.environ, "MUSICRATING_TEST_SHORTCUT": str(path)}, check=True,
+                            capture_output=True, encoding="utf-8", timeout=15, creationflags=subprocess.CREATE_NO_WINDOW)
+    return Path(result.stdout.strip().rsplit(",", 1)[0].strip('"')).resolve()
+
+
 def main() -> None:
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY):
@@ -50,8 +60,11 @@ def main() -> None:
         def run_setup() -> None:
             subprocess.run([str(setup), *silent, "/SP-", f"/DIR={install}", f"/LOG={log}"],
                            env=env, check=True, timeout=75, creationflags=subprocess.CREATE_NO_WINDOW)
+            icon = install / "music-rating.ico"
+            assert file_hash(icon) == file_hash(ROOT / "app/resources" / icon.name)
             for shortcut in shortcuts:
                 assert shortcut.is_file(), f"Setup did not create {shortcut}."
+                assert shortcut_icon(shortcut) == icon.resolve(), f"Unexpected icon for {shortcut}."
 
         try:
             run_setup()
@@ -78,6 +91,7 @@ def main() -> None:
                     subprocess.run(["taskkill", "/PID", str(app.pid), "/T", "/F"],
                                    capture_output=True, check=True, timeout=10)
                     app.wait(timeout=10)
+            shortcuts[-1].unlink()
             run_setup()
             with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
                 assert db.execute("SELECT value FROM meta WHERE key='setup_smoke'").fetchone() == ("persistent",)

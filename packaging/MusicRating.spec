@@ -39,6 +39,7 @@ archive = PYZ(analysis.pure)
 exe = EXE(
     archive, analysis.scripts, analysis.binaries, analysis.datas, [],
     name="MusicRating",
+    icon=str(root / "app/resources/music-rating.ico"),
     console=False,
     upx=False,
 )
