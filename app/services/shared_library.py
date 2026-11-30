@@ -209,13 +209,45 @@ def _local_date(timestamp: str) -> str:
     return date.isoformat(timespec="seconds")
 
 
-def download_plan(cloud, session, store, status: dict, previous: dict[str, str]):
-    members = member_names(status)
+def _library_records(store, status: dict, members: dict[str, str]):
     shared = {item.key: item for item in _rows(status["shared"])}
     remote = {item.key: item for item in _personal_items(status["personal"], members, shared.values())}
     remote.update(shared)
     album_ids = _album_ids(store, remote.values())
     local = {item.key: item for item in shared_items(store, members, album_ids)}
+    return shared, remote, album_ids, local
+
+
+def _has_local_change(local_digest: str | None, previous_digest: str | None) -> bool:
+    return local_digest is not None and local_digest != previous_digest
+
+
+def comparison_items(store, status: dict, members: dict[str, str], previous: dict[str, str]) -> list[LibraryItem]:
+    _, remote, _, local = _library_records(store, status, members)
+    albums = {item.item_id: item.payload["title"] for item in [*local.values(), *remote.values()]
+              if item.kind == "album"}
+    differences = []
+    for key, item in remote.items():
+        existing = local.get(key)
+        local_digest = record_hash(existing) if existing is not None else None
+        if local_digest == record_hash(item) or _has_local_change(local_digest, previous.get(key)):
+            continue
+        if item.kind == "rating":
+            title = albums.get(item.payload["album_id"], "Альбом")
+            name = members.get(item.payload["rater_key"], item.payload["name"])
+            label = f"{title} · {name}"
+        elif item.kind == "summary":
+            label = albums.get(item.item_id, "Альбом")
+        else:
+            label = item.payload["title" if item.kind == "album" else "name"]
+        change = "Обновлено в облаке" if existing is not None else "Только в облаке"
+        differences.append(replace(item, label=f"{label} — {change}"))
+    return sorted(differences, key=lambda item: (item.label.casefold(), item.key))
+
+
+def download_plan(cloud, session, store, status: dict, previous: dict[str, str]):
+    members = member_names(status)
+    shared, remote, album_ids, local = _library_records(store, status, members)
     accepted = {}
     next_baseline = dict(previous)
     skipped = 0
@@ -224,7 +256,7 @@ def download_plan(cloud, session, store, status: dict, previous: dict[str, str])
         digest = record_hash(item)
         existing = local.get(key)
         local_digest = record_hash(existing) if existing is not None else None
-        if local_digest != digest and existing is not None and local_digest != previous.get(key):
+        if local_digest != digest and _has_local_change(local_digest, previous.get(key)):
             skipped += 1
             continue
         if not personal:

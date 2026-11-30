@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (
 )
 
 from app.services.cloud_library import CloudError, CloudLibrary, CloudSession, snapshot_library
-from app.services.shared_library import BASELINE, baseline, download_plan, member_names, upload_plan
+from app.services.network_feedback import with_vpn_hint
+from app.services.shared_library import BASELINE, baseline, comparison_items, download_plan, member_names, upload_plan
 from app.services.windows_credentials import protect_secret, unprotect_secret
 from app.store import STORE
 from app.theme import BG_MAIN, themed_color
@@ -28,7 +29,6 @@ class CloudUploadDialog(QDialog):
     _finished = Signal(object, object)
     _poll_finished = Signal(object, object)
     _session_refreshed = Signal(object)
-    availability_changed = Signal(bool, str)
     library_downloaded = Signal(int)
     members_changed = Signal(object)
     session_changed = Signal(object)
@@ -52,6 +52,8 @@ class CloudUploadDialog(QDialog):
         self._carry_out_upload = False
         self._action = "upload"
         self._auth_only = False
+        self._compare_after_sign_in = False
+        self._differences = []
         self._finished.connect(self._on_finished, Qt.ConnectionType.QueuedConnection)
         self._poll_finished.connect(self._on_polled, Qt.ConnectionType.QueuedConnection)
         self._session_refreshed.connect(self._save_session, Qt.ConnectionType.QueuedConnection)
@@ -78,12 +80,7 @@ class CloudUploadDialog(QDialog):
         self.sign_in = self._make_sign_in()
         self.verify_email = self._make_verify_email()
         self.preview = self._make_preview()
-        self.fetch_page = QWidget()
-        fetch_layout = QHBoxLayout(self.fetch_page)
-        fetch_layout.setContentsMargins(0, 0, 0, 0)
-        self._button("Закрыть", self.reject, fetch_layout)
-        fetch_layout.addStretch(1)
-        self.pages.addWidget(self.fetch_page)
+        self.fetch_page = self._make_fetch_page()
         self.status = QLabel(self.card)
         self.status.setObjectName("warningBody")
         self.status.setWordWrap(True)
@@ -181,6 +178,26 @@ class CloudUploadDialog(QDialog):
         self.pages.addWidget(page)
         return page
 
+    def _make_fetch_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.fetch_tree = QTreeWidget(page)
+        self.fetch_tree.setAccessibleName("Различия между облачной и локальной базами")
+        self.fetch_tree.setObjectName("cloudPreview")
+        self.fetch_tree.setHeaderHidden(True)
+        self.fetch_tree.setMaximumHeight(250)
+        layout.addWidget(self.fetch_tree)
+        row = QHBoxLayout()
+        self.fetch_close_button = self._button("Закрыть", self.reject, row)
+        row.addStretch(1)
+        self.fetch_retry_button = self._button("Заново", self._retry_comparison, row, primary=True)
+        self.fetch_preview_button = self._button("Предосмотр", self._preview_differences, row)
+        self.fetch_download_button = self._button("Скачать", self.download, row, primary=True)
+        layout.addLayout(row)
+        self.pages.addWidget(page)
+        return page
+
     def _button(self, text: str, action, row: QHBoxLayout, *, primary: bool = False) -> HoverButton:
         button = HoverButton(text, self.card)
         button.setObjectName("primaryButton" if primary else "ghostButton")
@@ -244,6 +261,7 @@ class CloudUploadDialog(QDialog):
             return
         self.open()
         self._auth_only = True
+        self._compare_after_sign_in = False
         self._action = "connect"
         self.confirm_title.setText("Вход в Music Rating")
         self._show_sign_in()
@@ -299,7 +317,7 @@ class CloudUploadDialog(QDialog):
                 result = operation()
             except CloudError as error:
                 finished(None, error)
-            except (OSError, ValueError, TypeError, KeyError, IndexError):
+            except (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError):
                 finished(None, CloudError("Не удалось подготовить данные библиотеки."))
             else:
                 finished(result, None)
@@ -317,7 +335,6 @@ class CloudUploadDialog(QDialog):
             if error.expired:
                 self._save_session(None)
                 self._set_members({})
-                self.availability_changed.emit(False, str(error))
             if error.code == "email_not_confirmed":
                 self._show_email_confirmation()
             if failure_callback is None:
@@ -372,14 +389,17 @@ class CloudUploadDialog(QDialog):
                 self._set_status(f"Данные загружены. Записей в облаке обновлено: {len(items)}.")
             self.poll()
 
-    def _show_preview(self, items, checked_online: bool) -> None:
-        self.tree.clear()
+    def _fill_tree(self, tree: QTreeWidget, items) -> None:
+        tree.clear()
         groups = (({"album"}, "Альбомы"), ({"artist"}, "Исполнители"), ({"rating", "summary"}, "Оценки альбомов"))
         for kinds, title in groups:
             labels = [item.label for item in items if item.kind in kinds]
-            section = QTreeWidgetItem(self.tree, [f"{title} ({len(labels)})"])
+            section = QTreeWidgetItem(tree, [f"{title} ({len(labels)})"])
             section.addChildren([QTreeWidgetItem([label]) for label in labels])
             section.setExpanded(bool(labels))
+
+    def _show_preview(self, items, checked_online: bool) -> None:
+        self._fill_tree(self.tree, items)
         self.preview_upload_button.setEnabled(bool(items))
         if not items:
             self._set_status("Нет данных, ожидающих загрузки.")
@@ -414,6 +434,10 @@ class CloudUploadDialog(QDialog):
         self._save_session(session)
         if self._auth_only:
             self.accept()
+            if self._compare_after_sign_in:
+                self._compare_after_sign_in = False
+                QTimer.singleShot(0, self, self.compare)
+                return
         else:
             self._show_confirm()
             self._set_status(message)
@@ -433,7 +457,6 @@ class CloudUploadDialog(QDialog):
         session = self._session
         self._save_session(None)
         self._set_members({})
-        self.availability_changed.emit(False, "Войдите через кнопку профиля слева внизу.")
         self.sign_in_required.emit()
         if session is not None and session.access_token:
             def revoke() -> None:
@@ -529,7 +552,7 @@ class CloudUploadDialog(QDialog):
 
     def start_monitoring(self) -> None:
         self._poll_timer.start()
-        self.poll()
+        self.compare()
 
     def poll(self) -> None:
         if self._polling or self._continuation is not None:
@@ -545,7 +568,7 @@ class CloudUploadDialog(QDialog):
             except CloudError as error:
                 self._poll_finished.emit(None, error)
             else:
-                self._poll_finished.emit((status, members), None)
+                self._poll_finished.emit(members, None)
 
         QThreadPool.globalInstance().start(check)
 
@@ -558,14 +581,10 @@ class CloudUploadDialog(QDialog):
                 self.sign_in_required.emit()
             elif error.code == "PT403":
                 self._set_members({})
-            self.availability_changed.emit(False, str(error))
             if self.isVisible() and self._action == "connect" and self._continuation is None:
                 self._set_status(str(error))
         else:
-            status, members = result
-            self._set_members(members)
-            changed = bool(status.get("has_data")) and status["revision"] != STORE.cloud_state(self._revision_key())
-            self.availability_changed.emit(changed, "Скачать изменения из облака" if changed else "Библиотека актуальна.")
+            self._set_members(result)
         operation, self._deferred_operation = self._deferred_operation, None
         if operation is not None:
             if self._continuation is None:
@@ -573,43 +592,92 @@ class CloudUploadDialog(QDialog):
             else:
                 QThreadPool.globalInstance().start(operation)
 
-    def _revision_key(self) -> str:
-        return f"seen:{self._session.user_id}"
+    def compare(self) -> None:
+        if not self.parentWidget().isVisible() or self.isVisible() or self._continuation is not None:
+            return
+        if self._session is None:
+            self.open_sign_in()
+            self._compare_after_sign_in = True
+            return
+        self.open()
+        self._start_comparison()
+
+    def _show_comparison(self, title: str, *, close: bool = False, retry: bool = False,
+                         different: bool = False) -> None:
+        self.confirm_title.setText(title)
+        self.fetch_tree.hide()
+        self.fetch_close_button.setVisible(close)
+        self.fetch_retry_button.setVisible(retry)
+        self.fetch_preview_button.setVisible(different)
+        self.fetch_download_button.setVisible(different)
+        self._show_page(self.fetch_page)
+
+    def _start_comparison(self) -> None:
+        self._action = "compare"
+        self._differences = []
+        self._show_comparison("Сравнивание...")
+        previous = baseline(STORE)
+
+        def prepare():
+            status = self._cloud.shared_status(self._active_session(), download=True)
+            members = member_names(status)
+            return comparison_items(STORE, status, members, previous), members
+
+        self._run("", prepare, self._compared, on_error=self._comparison_failed)
+
+    def _retry_comparison(self) -> None:
+        if self._session is None:
+            self.reject()
+            self.compare()
+        else:
+            self._start_comparison()
+
+    def _compared(self, result) -> None:
+        self._differences, members = result
+        self._set_members(members)
+        if self._differences:
+            self._show_comparison("Базы не совпадают", different=True)
+            self.fetch_preview_button.setFocus()
+        else:
+            self._show_comparison("Базы совпадают", close=True)
+            self.fetch_close_button.setFocus()
+
+    def _comparison_failed(self, message: str) -> None:
+        self._show_comparison("Не удалось сравнить базы", close=True, retry=True)
+        self._set_status(with_vpn_hint(message))
+
+    def _preview_differences(self) -> None:
+        self._fill_tree(self.fetch_tree, self._differences)
+        self.fetch_tree.show()
 
     def download(self) -> None:
-        if self.isVisible() or self._session is None:
+        if self._continuation is not None or not self._differences:
             return
-        account_id = self._session.user_id
-        self.open()
-        if self._session is None or self._session.user_id != account_id:
-            self.reject()
-            self.poll()
-            return
-        self._action = "download"
-        self.confirm_title.setText("Загрузка библиотеки из облака")
-        self._show_page(self.fetch_page)
+        self._show_comparison("Загрузка библиотеки из облака")
         previous = baseline(STORE)
 
         def prepare():
             session = self._active_session()
             status = self._cloud.shared_status(session, download=True)
             plan = download_plan(self._cloud, session, STORE, status, previous)
-            return status, plan
+            return member_names(status), plan
 
-        self._run("Скачиваем библиотеку и изображения…", prepare, self._downloaded)
+        self._run("Скачиваем библиотеку и изображения…", prepare, self._downloaded,
+                  on_error=self._download_failed)
+
+    def _download_failed(self, message: str) -> None:
+        self._show_comparison("Не удалось скачать библиотеку", close=True, retry=True)
+        self._set_status(message)
 
     def _downloaded(self, result) -> None:
-        status, (albums, artists, receipts, skipped) = result
+        members, (albums, artists, receipts, skipped) = result
         try:
-            STORE.apply_cloud_library(albums, artists, {
-                BASELINE: json.dumps(receipts), self._revision_key(): status["revision"],
-            })
+            STORE.apply_cloud_library(albums, artists, {BASELINE: json.dumps(receipts)})
         except sqlite3.Error:
-            self._set_status("Не удалось записать библиотеку в локальную базу. Повторите загрузку.")
+            self._download_failed("Не удалось записать библиотеку в локальную базу. Повторите загрузку.")
             return
         self.accept()
-        self._set_members(member_names(status))
-        self.availability_changed.emit(False, "Библиотека актуальна.")
+        self._set_members(members)
         self.library_downloaded.emit(skipped)
         self.poll()
 

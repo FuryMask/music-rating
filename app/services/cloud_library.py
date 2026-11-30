@@ -10,6 +10,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import UUID
 
+from app.services.network_feedback import with_vpn_hint
 from app.store import COVERS_DIR
 
 PROJECT_URL = "https://hmacrjdyeuzwkitdwwfj.supabase.co"
@@ -181,7 +182,7 @@ class CloudLibrary:
             fallback = f"Supabase отклонил запрос (HTTP {error.code})."
             raise CloudError(_MESSAGES.get(code, fallback), code=code) from None
         except (URLError, TimeoutError, OSError):
-            raise CloudError("Не удалось подключиться к Supabase. Проверьте интернет.") from None
+            raise CloudError(with_vpn_hint("Не удалось подключиться к Supabase. Проверьте интернет.")) from None
         except (ValueError, UnicodeError):
             raise CloudError("Supabase вернул неожиданный ответ.") from None
 

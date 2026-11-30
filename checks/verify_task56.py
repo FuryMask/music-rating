@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 
 from app.models import AlbumDraft, ArtistDraft, TrackDraft
 from app.services.cloud_library import SHARED_ARTWORK, SHARED_STATUS, SHARED_UPLOAD, CloudLibrary, CloudSession
-from app.services.shared_library import baseline, download_plan, upload_plan
+from app.services.shared_library import baseline, comparison_items, download_plan, upload_plan
 from app.store import COVERS_DIR, MusicStore, STORE
 from app.theme import apply_theme
 from app.ui.main_window import MainWindow
@@ -214,11 +214,31 @@ class CloudUploadTest(unittest.TestCase):
                 self.assertEqual(server.upload_count, 1)
 
                 dialog.reject()
-                self.assertTrue(wait_for(window.top_bar.cloud_button.isEnabled))
-                window.top_bar.cloud_button.click()
-                self.assertTrue(wait_for(lambda: not dialog.isVisible() and not window.top_bar.cloud_button.isEnabled()))
-                album = STORE.albums[0]
-                self.assertEqual(album.ratings.rater_ids, [USER_ID])
+                button = window.top_bar.cloud_button
+                self.assertTrue(button.isEnabled())
+                self.assertEqual(button.text(), "")
+                self.assertFalse(button.icon().isNull())
+                server.missing_schema = True
+                button.click()
+                self.assertEqual(dialog.confirm_title.text(), "Сравнивание...")
+                self.assertTrue(wait_for(lambda: "Возможно требуется VPN" in dialog.status.text()))
+                self.assertTrue(dialog.fetch_close_button.isVisible())
+                self.assertTrue(dialog.fetch_retry_button.isVisible())
+                self.assertFalse(dialog.fetch_download_button.isVisible())
+                server.missing_schema = False
+                dialog.fetch_retry_button.click()
+                self.assertTrue(wait_for(lambda: dialog.confirm_title.text() == "Базы совпадают"))
+                self.assertTrue(dialog.fetch_close_button.isVisible())
+                self.assertFalse(dialog.fetch_retry_button.isVisible())
+                self.assertFalse(dialog.fetch_preview_button.isVisible())
+                dialog.fetch_close_button.click()
+                self.assertTrue(button.isEnabled())
+
+                local_only = STORE.add_album(AlbumDraft(title="Только на этом ПК"))
+                button.click()
+                self.assertTrue(wait_for(lambda: dialog.confirm_title.text() == "Базы совпадают"))
+                self.assertFalse(dialog.fetch_download_button.isVisible())
+                dialog.fetch_close_button.click()
 
                 # Same release created independently on another PC, with a different local ID.
                 second_session = CloudSession(OTHER_ID, OTHER_TOKEN)
@@ -233,14 +253,27 @@ class CloudUploadTest(unittest.TestCase):
                 self.assertEqual(sum(kind == "rating" for kind, _ in server.items), 2)
                 self.assertIn(("rating", own_rating), server.items)
 
-                self.assertTrue(wait_for(lambda: not dialog._polling))
-                dialog.poll()
-                self.assertTrue(wait_for(window.top_bar.cloud_button.isEnabled))
-                window.top_bar.cloud_button.click()
-                self.assertTrue(wait_for(lambda: not dialog.isVisible() and not window.top_bar.cloud_button.isEnabled()))
+                button.click()
+                self.assertTrue(wait_for(lambda: dialog.confirm_title.text() == "Базы не совпадают"))
+                self.assertFalse(dialog.fetch_close_button.isVisible())
+                self.assertFalse(dialog.fetch_tree.isVisible())
+                self.assertEqual(STORE.albums[0].ratings.values, [[8.5]])
+                dialog.fetch_preview_button.click()
+                self.assertTrue(dialog.fetch_tree.isVisible())
+                self.assertEqual(dialog.fetch_tree.topLevelItem(0).childCount(), 0)
+                self.assertEqual(dialog.fetch_tree.topLevelItem(2).childCount(), 1)
+                rating_change = dialog.fetch_tree.topLevelItem(2).child(0).text(0)
+                self.assertIn("Володя", rating_change)
+                self.assertIn("Только в облаке", rating_change)
+                dialog.fetch_download_button.click()
+                self.assertTrue(wait_for(lambda: not dialog.isVisible()))
+                self.assertTrue(button.isEnabled())
                 album = STORE.albums[0]
                 self.assertEqual(dict(zip(album.ratings.rater_ids, album.ratings.values[0])), {USER_ID: 8.5, OTHER_ID: 7})
                 self.assertEqual(MusicStore().albums[0].ratings.rater_ids, album.ratings.rater_ids)
+                saved_local = next(item for item in STORE.albums if item.id == local_only.id)
+                self.assertEqual(saved_local.title, local_only.title)
+                STORE.delete_album(saved_local)
 
                 window.open_rate_album(album)
                 wizard = window._rate_overlay
@@ -251,6 +284,12 @@ class CloudUploadTest(unittest.TestCase):
                 wizard._cells[0][0].setText("9")
                 wizard._finish()
                 self.assertEqual(dict(zip(album.ratings.rater_ids, album.ratings.values[0])), {USER_ID: 9.0, OTHER_ID: 7})
+
+                button.click()
+                self.assertTrue(wait_for(lambda: dialog.confirm_title.text() == "Базы совпадают"))
+                self.assertFalse(dialog.fetch_download_button.isVisible())
+                self.assertEqual(album.ratings.values[0][0], 9.0)
+                dialog.fetch_close_button.click()
 
                 dialog.open()
                 dialog.preview_button.click()
@@ -273,6 +312,9 @@ class CloudUploadTest(unittest.TestCase):
                     {**row, "payload": {**row["payload"], "scores": {key: 8.5 for key in row["payload"]["scores"]}}}
                     for row in state["shared"]]}
                 _, prior, _, _ = upload_plan(second_store, old_state, {})
+                changes = {item.item_id: item.label for item in comparison_items(second_store, state, MEMBERS, prior)}
+                self.assertIn("Обновлено в облаке", changes[own_rating])
+                self.assertIn("Только в облаке", changes[f"{album.cloud_id}:{OTHER_ID}"])
                 stale, _, _, _ = upload_plan(second_store, state, prior)
                 self.assertEqual(stale, [])
 
@@ -280,8 +322,10 @@ class CloudUploadTest(unittest.TestCase):
                     reopened = MainWindow()
                     try:
                         reopened._cloud_upload._cloud = dialog._cloud
-                        reopened._cloud_upload.start_monitoring()
-                        self.assertTrue(wait_for(reopened.top_bar.cloud_button.isEnabled))
+                        reopened.show()
+                        reopened.start_cloud()
+                        self.assertTrue(wait_for(lambda: reopened._cloud_upload.confirm_title.text() == "Базы совпадают"))
+                        reopened._cloud_upload.fetch_close_button.click()
                         self.assertEqual(server.refreshes, 1)
                         settings = reopened._cloud_upload._settings
                         self.assertNotIn(REFRESH_TOKEN, settings.value("CloudSession/current", ""))

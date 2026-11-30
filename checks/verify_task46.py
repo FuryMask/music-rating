@@ -10,7 +10,7 @@ from unittest.mock import patch
 from uuid import UUID
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, QThreadPool, Qt
-from PySide6.QtGui import QColor, QEnterEvent
+from PySide6.QtGui import QColor, QEnterEvent, QKeyEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -122,17 +122,19 @@ class ListeningModeTest(unittest.TestCase):
         cover = player.cover.mapTo(player, QPoint())
         slider = player.progress.mapTo(player, QPoint())
         # Check the actual idle threshold, then the opacity during both transitions.
-        player._last_activity -= 4
-        player._check_idle()
-        self.assertFalse(player._idle)
-        player._last_activity -= 1.1
-        player._check_idle()
+        player._last_activity = 100.0
+        with patch("app.ui.pages.listen_and_rate.monotonic", return_value=104.99) as clock:
+            player._check_idle()
+            self.assertFalse(player._idle)
+            clock.return_value = 105.0
+            player._check_idle()
         QTest.qWait(130)
         self.assertTrue(0 < player._idle_opacity < 1)
         QTest.qWait(260)
         for widget in (player.cover, player.title_label, player.artist_label, player.progress):
             self.assertTrue(widget.isVisible())
-        for widget in (player.status, player.elapsed_time, player.pause_button, player._rating_panel):
+        for widget in (player.status, player.elapsed_time, player.pause_button,
+                       player.previous_button, player._rating_panel):
             self.assertFalse(widget.isVisible())
         self.assertTrue(player._waves.isVisible())
         self.assertEqual(player.cursor().shape(), Qt.CursorShape.BlankCursor)
@@ -204,7 +206,7 @@ class ListeningModeTest(unittest.TestCase):
             media.reset_mock()
             player._observe(finished)
             media.assert_not_called()
-            player._next_after = monotonic() - 1
+            player._track_change = monotonic() - 1, 0, "next"
             player._observe(MediaSnapshot("Другой трек", "Исполнитель", 0, 90_000, True))
             media.assert_not_called()
             player._observe(finished)
@@ -218,17 +220,109 @@ class ListeningModeTest(unittest.TestCase):
             self.assertEqual(player._phase, "playing")
             wizard._close_player()
 
-    def test_fullscreen_button_and_exit_restore_window(self) -> None:
+    def test_skip_during_playback_and_at_rating_gate(self) -> None:
         wizard, player = self.open_player(position=40_000)
+        first, second = player._queue
+        wizard._player_cells[0].setText("8.5")
+        with (patch("app.ui.pages.listen_and_rate.launch_yandex_desktop") as launch,
+              patch.object(player, "_call", return_value=True) as transport):
+            player._request_track()
+            player._observe(MediaSnapshot(first.title, first.artists[0], 40_000, 90_000, True))
+            self.assertTrue(player.next_button.isEnabled())
+            player.next_button.click()
+            self.assertEqual(player._index, 1)
+            self.assertEqual(player.title_label.text(), second.title)
+            transport.reset_mock()
+            player._observe(MediaSnapshot(first.title, first.artists[0], 40_000, 90_000, True))
+            transport.assert_called_once_with("skip", first)
+            player._on_media_result(player._generation, "skip", None, True, "")
+            player._observe(MediaSnapshot(second.title, second.artists[0], 0, 90_000, True))
+            player._observe(MediaSnapshot(second.title, second.artists[0], 87_000, 90_000, False))
+            self.assertEqual(player._phase, "gate")
+            player.set_rating_error(True)
+            self.assertTrue(player.next_button.isEnabled())
+            player.next_button.click()
+            self.assertFalse(player.isVisible())
+            self.assertEqual(wizard._cells[0][0].text(), "8.5")
+            launch.assert_not_called()
+
+    def test_previous_track_restores_ratings_without_reopening_client(self) -> None:
+        wizard, player = self.open_player(position=40_000)
+        first, second = player._queue
+        self.assertFalse(player.previous_button.isEnabled())
+        wizard._player_cells[0].setText("8.5")
+        second_snapshot = MediaSnapshot(second.title, second.artists[0], 0, 90_000, True)
+        player._advance(second_snapshot)
+        self.assertTrue(player.previous_button.isEnabled())
+        wizard._player_cells[0].setText("6")
+        with (patch("app.ui.pages.listen_and_rate.launch_yandex_desktop") as launch,
+              patch.object(player, "_call", return_value=True) as transport,
+              patch.object(player, "_start_autoplay") as autoplay):
+            player.previous_button.click()
+            self.assertEqual(player._index, 0)
+            self.assertEqual(player.title_label.text(), first.title)
+            self.assertEqual(wizard._player_cells[0].text(), "8.5")
+            self.assertEqual(wizard._cells[1][0].text(), "6")
+            self.assertFalse(player.previous_button.isEnabled())
+            self.assertFalse(player._waiting_to_open)
+            transport.reset_mock()
+            player._observe(second_snapshot)
+            player._observe(second_snapshot)
+            transport.assert_called_once_with("previous", second)
+            player._on_media_result(player._generation, "previous", second_snapshot, False, "")
+            player._observe(second_snapshot)
+            autoplay.assert_called_once_with(first)
+            player._observe(MediaSnapshot(first.title, first.artists[0], 0, 90_000, True))
+            self.assertEqual(player._phase, "playing")
+            launch.assert_not_called()
+
+    def test_fullscreen_button_and_exit_restore_window(self) -> None:
+        self.window.setGeometry(47, 63, 921, 618)
+        wizard, player = self.open_player(position=40_000)
+        original_geometry = self.window.geometry()
         generation = player._generation
         wizard._player_cells[0].setText("8.5")
         self.assertLess(player.fullscreen_button.x(), player.pause_button.x())
         player.fullscreen_button.click()
         self.assertTrue(wait_for(self.window.isFullScreen))
         self.assertEqual(player.fullscreen_button.accessibleName(), "Выйти из полноэкранного режима")
-        player.fullscreen_button.click()
-        self.assertTrue(wait_for(lambda: not self.window.isFullScreen()))
+        set_state = self.window.setWindowState
+
+        def restore_with_intermediate_geometry(state):
+            self.assertFalse(self.window.updatesEnabled())
+            set_state(state)
+            self.window.setGeometry(0, 0, 700, 550)
+
+        with patch.object(self.window, "setWindowState", side_effect=restore_with_intermediate_geometry):
+            player.fullscreen_button.click()
+        self.assertTrue(wait_for(self.window.updatesEnabled))
+        self.assertFalse(self.window.isFullScreen())
         self.assertFalse(self.window.isMaximized())
+        self.assertEqual(self.window.geometry(), original_geometry)
+        self.assertIs(wizard._surface.currentWidget(), player)
+        self.assertEqual(player._generation, generation)
+
+        self.window.activateWindow()
+        player.album_link.setFocus()
+        self.assertTrue(wait_for(player.album_link.hasFocus))
+        QTest.keyClicks(player.album_link, "f")
+        self.assertEqual(player.album_link.text(), "f")
+        self.assertFalse(self.window.isFullScreen())
+        player._set_link_visible(False)
+        QTest.keyClick(player, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+        self.assertFalse(self.window.isFullScreen())
+        self.window.setGeometry(80, 46, 953, 602)
+        original_geometry = self.window.geometry()
+        player._set_idle(True)
+        self.assertTrue(wait_for(lambda: player.cursor().shape() == Qt.CursorShape.BlankCursor))
+        QTest.keyClick(player, Qt.Key.Key_F)
+        self.assertTrue(wait_for(self.window.isFullScreen))
+        self.assertFalse(player._idle)
+        russian_f = QKeyEvent(QEvent.Type.KeyPress, ord("А"), Qt.KeyboardModifier.NoModifier, "а")
+        QApplication.sendEvent(player.pause_button, russian_f)
+        self.assertTrue(wait_for(self.window.updatesEnabled))
+        self.assertFalse(self.window.isFullScreen())
+        self.assertEqual(self.window.geometry(), original_geometry)
         self.assertIs(wizard._surface.currentWidget(), player)
         self.assertEqual(player._generation, generation)
 
@@ -237,19 +331,25 @@ class ListeningModeTest(unittest.TestCase):
         self.window.activateWindow()
         QTest.qWait(40)
         QTest.keyClick(player.album_link, Qt.Key.Key_Escape)
-        self.assertTrue(wait_for(lambda: not self.window.isFullScreen()))
+        self.assertTrue(wait_for(self.window.updatesEnabled))
+        self.assertFalse(self.window.isFullScreen())
+        self.assertEqual(self.window.geometry(), original_geometry)
         self.assertIs(wizard._surface.currentWidget(), player)
         self.assertEqual(player.progress.value(), 40_000)
         self.assertEqual(wizard._player_cells[0].text(), "8.5")
 
         self.window.showMaximized()
-        self.assertTrue(wait_for(self.window.isMaximized))
+        self.assertTrue(wait_for(lambda: self.window.isMaximized() and self.window.size() != original_geometry.size()))
+        maximized_geometry = self.window.geometry()
         player.fullscreen_button.click()
         self.assertTrue(wait_for(self.window.isFullScreen))
         player._set_idle(True)
         self.assertTrue(wait_for(lambda: player.cursor().shape() == Qt.CursorShape.BlankCursor))
         player.closed.emit()
-        self.assertTrue(wait_for(lambda: not self.window.isFullScreen() and self.window.isMaximized()))
+        self.assertTrue(wait_for(self.window.updatesEnabled))
+        self.assertFalse(self.window.isFullScreen())
+        self.assertTrue(self.window.isMaximized())
+        self.assertEqual(self.window.geometry(), maximized_geometry)
         self.assertTrue(wizard.steps.isVisible())
         self.assertNotEqual(player.cursor().shape(), Qt.CursorShape.BlankCursor)
 
@@ -312,22 +412,31 @@ class ListeningModeTest(unittest.TestCase):
             self.assertTrue(player.progress.isEnabled())
             player._observe(MediaSnapshot("Первый трек", "Исполнитель", 87_000, 90_000, False, True))
             self.assertEqual(player._phase, "gate")
-            player.next_button.click()
+            player.pause_button.click()
             self.assertEqual(transport.call_args.args, ("tail",))
             player._on_media_result(player._generation, "tail", None, True, "")
             player._observe(MediaSnapshot("Второй трек", "Другой исполнитель", 0, 90_000, True, True))
             launch.assert_called_once()
             self.assertEqual(player._index, 1)
+            player.previous_button.click()
+            transport.reset_mock()
+            player._observe(MediaSnapshot("Второй трек", "Другой исполнитель", 0, 90_000, True, True))
+            transport.assert_called_once_with("previous", player._queue[1])
+            player._on_media_result(player._generation, "previous", None, True, "")
+            player._observe(MediaSnapshot("Первый трек", "Исполнитель", 0, 90_000, True, True))
+            self.assertEqual(player._phase, "playing")
+            launch.assert_called_once()
             wizard._close_player()
 
         wizard.btn_listen.click()
         self.assertTrue(wizard._playback_choice.isVisible())
         QTest.qWait(250)
-        chooser = wizard._playback_choice.grab().toImage()
-        for x, y in ((0, 0), (chooser.width() - 1, 0), (0, chooser.height() - 1),
-                     (chooser.width() - 1, chooser.height() - 1)):
-            self.assertEqual(chooser.pixelColor(x, y).alpha(), 0)
-        self.assertGreater(chooser.pixelColor(chooser.width() // 2, 4).alpha(), 150)
+        chooser = wizard._playback_choice
+        self.assertEqual(chooser.size(), wizard.size())
+        self.assertEqual(chooser.geometry().topLeft(), wizard.mapToGlobal(QPoint()))
+        self.assertFalse(chooser._background.isNull())
+        self.assertLessEqual((chooser.card.geometry().center() - chooser.rect().center()).manhattanLength(), 2)
+        self.assertEqual(chooser.grab().toImage().pixelColor(0, 0).alpha(), 255)
         wizard._playback_choice.back_button.click()
         self.assertFalse(player.isVisible())
         self.assertTrue(wizard.steps.isVisible())

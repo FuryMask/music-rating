@@ -50,6 +50,8 @@ from PySide6.QtNetwork import (
     QNetworkRequest,
 )
 
+from app.services.network_feedback import with_vpn_hint
+
 API_BASE = os.environ.get(
     "MUSICRATING_YANDEX_API", "https://api.music.yandex.net"
 )
@@ -71,7 +73,7 @@ _PODCAST_MSG = (
     "Это подкаст, а не музыкальный альбом — подкасты не "
     "поддерживаются."
 )
-_NO_CONNECTION_MSG = "Нет соединения с Яндекс Музыкой. Проверьте интернет."
+_NO_CONNECTION_MSG = with_vpn_hint("Нет соединения с Яндекс Музыкой. Проверьте интернет.")
 _GEO_MSG = (
     "Яндекс Музыка недоступна из вашей страны — сервис работает "
     "только в России и странах СНГ. Отключите зарубежный VPN и "
@@ -151,7 +153,7 @@ def _friendly_error(reply: QNetworkReply) -> str:
             QNetworkReply.NetworkError.UnknownNetworkError,
         ):
             return _NO_CONNECTION_MSG
-        return "Не удалось связаться с Яндекс Музыкой. Проверьте интернет."
+        return with_vpn_hint("Не удалось связаться с Яндекс Музыкой. Проверьте интернет.")
     if status == 451:
         return _GEO_MSG
     if status == 404:
@@ -162,7 +164,7 @@ def _friendly_error(reply: QNetworkReply) -> str:
         QNetworkReply.NetworkError.ContentOperationNotPermittedError,
     ):
         return "Яндекс Музыка отказала в доступе к этому адресу."
-    return "Не удалось связаться с Яндекс Музыкой. Проверьте интернет."
+    return with_vpn_hint("Не удалось связаться с Яндекс Музыкой. Проверьте интернет.")
 
 
 def _get_json(url: str) -> dict:
