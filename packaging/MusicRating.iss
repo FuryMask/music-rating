@@ -6,6 +6,7 @@ AppPublisher=FuryMask
 DefaultDirName={localappdata}\Programs\Music Rating
 DefaultGroupName=Music Rating
 UninstallDisplayIcon={app}\MusicRating.exe
+SetupIconFile=..\app\resources\music-rating.ico
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 MinVersion=10.0
@@ -24,10 +25,11 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
 Source: "..\dist\MusicRating.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\app\resources\music-rating.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Music Rating"; Filename: "{app}\MusicRating.exe"
-Name: "{autodesktop}\Music Rating"; Filename: "{app}\MusicRating.exe"; WorkingDir: "{app}"
+Name: "{autoprograms}\Music Rating"; Filename: "{app}\MusicRating.exe"; WorkingDir: "{app}"; IconFilename: "{app}\music-rating.ico"
+Name: "{autodesktop}\Music Rating"; Filename: "{app}\MusicRating.exe"; WorkingDir: "{app}"; IconFilename: "{app}\music-rating.ico"
 
 [Run]
 Filename: "{app}\MusicRating.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,Music Rating}"; Flags: nowait postinstall skipifsilent runascurrentuser; BeforeInstall: ResetPythonEnvironment
