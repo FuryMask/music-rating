@@ -55,6 +55,8 @@ from PySide6.QtNetwork import (
     QNetworkRequest,
 )
 
+from app.services.network_feedback import with_vpn_hint
+
 API_BASE = os.environ.get(
     "MUSICRATING_YTMUSIC_API", "https://music.youtube.com"
 )
@@ -90,7 +92,7 @@ _NOT_PLAYLIST_MSG = (
     "Это обычный плейлист или микс, а не альбом. Откройте страницу "
     "альбома в YouTube Music и скопируйте её ссылку (list=OLAK5uy_…)."
 )
-_NO_CONNECTION_MSG = "Нет соединения с YouTube Music. Проверьте интернет."
+_NO_CONNECTION_MSG = with_vpn_hint("Нет соединения с YouTube Music. Проверьте интернет.")
 UNEXPECTED_MSG = "YouTube Music вернул неожиданный ответ."
 
 
@@ -151,7 +153,7 @@ def _friendly_error(reply: QNetworkReply) -> str:
         QNetworkReply.NetworkError.UnknownNetworkError,
     ):
         return _NO_CONNECTION_MSG
-    return "Не удалось связаться с YouTube Music. Проверьте интернет."
+    return with_vpn_hint("Не удалось связаться с YouTube Music. Проверьте интернет.")
 
 
 def _post_json(browse_id: str) -> dict:

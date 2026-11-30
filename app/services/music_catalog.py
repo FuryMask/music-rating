@@ -8,6 +8,7 @@ from PySide6.QtCore import QEventLoop, QObject, QUrl
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
 from app.services.cloud_library import CloudSession, PROJECT_URL, PUBLISHABLE_KEY
+from app.services.network_feedback import with_vpn_hint
 
 
 class CatalogError(Exception):
@@ -56,7 +57,9 @@ class MusicCatalog(QObject):
         if ok and status == 200 and isinstance(data, dict):
             return data
         code = data.get("code") if isinstance(data, dict) else None
-        if status == 401:
+        if status is None and not ok:
+            message = with_vpn_hint("Не удалось подключиться к облачному каталогу. Проверьте интернет.")
+        elif status == 401:
             message = "Облачный сеанс истёк. Войдите в Music Rating снова."
         elif status == 403:
             message = "Для этого аккаунта не открыт доступ к общей библиотеке Music Rating."

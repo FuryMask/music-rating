@@ -70,8 +70,18 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(login.size(), window.size())
         self.assertLessEqual((login.card.geometry().center() - login.rect().center()).manhattanLength(), 2)
         session = CloudSession("test-id", "token", email="test@example.test", display_name="Облачный профиль")
-        with patch.object(login, "poll"):
+        empty_library = {"revision": "0", "members": [], "shared": [], "personal": []}
+        with (patch.object(login, "poll"),
+              patch.object(login._cloud, "shared_status", return_value=empty_library) as compare):
             login._authenticated(session)
+            for _ in range(100):
+                if login.confirm_title.text() == "Базы совпадают":
+                    break
+                QTest.qWait(20)
+            self.assertTrue(login.isVisible())
+            self.assertEqual(login.confirm_title.text(), "Базы совпадают")
+            compare.assert_called_once_with(session, download=True)
+            login.fetch_close_button.click()
             self.assertFalse(login.isVisible())
             window.open_profile()
             profile = window._profile_overlay

@@ -11,6 +11,7 @@ from pathlib import Path
 from PySide6.QtCore import QDir, QObject, QProcess, QProcessEnvironment, QTemporaryDir, QTimer, QUrl, Signal
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
+from app.services.network_feedback import with_vpn_hint
 from app.version import INSTALLER_NAME, RELEASE_REPOSITORY, VERSION
 
 _LIMIT = 2 * 1024**3
@@ -155,9 +156,13 @@ class Updates(QObject):
             except OSError:
                 write_failed = True
             error = reply.error()
+            status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
             reply.deleteLater()
             if write_failed or error != QNetworkReply.NetworkError.NoError:
-                self.failed.emit("Не удалось скачать обновление. Попробуйте ещё раз.")
+                message = "Не удалось скачать обновление. Попробуйте ещё раз."
+                if not write_failed and (status is None or status < 400):
+                    message = with_vpn_hint(message)
+                self.failed.emit(message)
             elif received != release.size or not hmac.compare_digest(digest.hexdigest(), release.digest):
                 self.failed.emit("Проверка файла обновления не прошла.")
             else:

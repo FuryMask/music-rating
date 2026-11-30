@@ -10,6 +10,8 @@ import winreg
 from contextlib import closing
 from pathlib import Path
 
+from PySide6.QtCore import QStandardPaths
+
 ROOT = Path(__file__).resolve().parents[1]
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MusicRating.FuryMask_is1"
 
@@ -25,8 +27,10 @@ def main() -> None:
             raise SystemExit("A registered Music Rating installation already exists.")
     except FileNotFoundError:
         pass
-    shortcut = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Music Rating.lnk"
-    if shortcut.exists():
+    start_menu = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs"
+    desktop = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DesktopLocation))
+    shortcuts = [folder / "Music Rating.lnk" for folder in (start_menu, desktop)]
+    if any(shortcut.exists() for shortcut in shortcuts):
         raise SystemExit("A Music Rating shortcut already exists.")
     dist = ROOT / "dist"
     setup = dist / "MusicRating-Setup.exe"
@@ -46,6 +50,8 @@ def main() -> None:
         def run_setup() -> None:
             subprocess.run([str(setup), *silent, "/SP-", f"/DIR={install}", f"/LOG={log}"],
                            env=env, check=True, timeout=75, creationflags=subprocess.CREATE_NO_WINDOW)
+            for shortcut in shortcuts:
+                assert shortcut.is_file(), f"Setup did not create {shortcut}."
 
         try:
             run_setup()

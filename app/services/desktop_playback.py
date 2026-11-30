@@ -109,6 +109,10 @@ class WindowsMediaSession:
                     if not info.controls or not info.controls.is_next_enabled:
                         return snapshot, False
                     return snapshot, await session.try_skip_next_async()
+                if command == "previous":
+                    if not info.controls or not info.controls.is_previous_enabled:
+                        return snapshot, False
+                    return snapshot, await session.try_skip_previous_async()
                 if command == "seek":
                     if not snapshot.can_seek or seek_ms is None:
                         return snapshot, False

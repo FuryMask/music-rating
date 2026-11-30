@@ -86,12 +86,11 @@ class MainWindow(QMainWindow):
         # 1. Верхняя полоса с поиском
         self.top_bar = TopBar(central)
         self._cloud_upload = CloudUploadDialog(self)
-        self._cloud_upload.availability_changed.connect(self.top_bar.set_cloud_availability)
         self._cloud_upload.library_downloaded.connect(self._on_cloud_downloaded)
         self._cloud_upload.members_changed.connect(self._on_cloud_members_changed)
         self._cloud_upload.session_changed.connect(self._on_cloud_session_changed)
         self._cloud_upload.sign_in_required.connect(self._cloud_upload.open_sign_in)
-        self.top_bar.cloud_button.clicked.connect(self._download_cloud_library)
+        self.top_bar.cloud_button.clicked.connect(self._compare_cloud_library)
         root.addWidget(self.top_bar)
         search_shortcut = QShortcut(QKeySequence.StandardKey.Find, self)
         search_shortcut.activated.connect(self._focus_search)
@@ -278,11 +277,11 @@ class MainWindow(QMainWindow):
         self.search_panel.hide()
         self._cloud_upload.open()
 
-    def _download_cloud_library(self) -> None:
+    def _compare_cloud_library(self) -> None:
         if self._any_overlay_visible() or self.pages.currentWidget() is self.artist_editor:
             return
         self.search_panel.hide()
-        self._cloud_upload.download()
+        self._cloud_upload.compare()
 
     def _on_cloud_downloaded(self, skipped: int) -> None:
         self.home_page.refresh()
@@ -307,8 +306,6 @@ class MainWindow(QMainWindow):
 
     def start_cloud(self) -> None:
         self._cloud_upload.start_monitoring()
-        if self._cloud_upload.catalog_session() is None:
-            self._cloud_upload.open_sign_in()
 
     def _cloud_display_name(self, session: CloudSession) -> str:
         return session.display_name or self._cloud_upload.members().get(session.user_id, "")

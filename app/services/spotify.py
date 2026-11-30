@@ -60,6 +60,8 @@ from PySide6.QtNetwork import (
     QNetworkRequest,
 )
 
+from app.services.network_feedback import with_vpn_hint
+
 API_BASE = os.environ.get(
     "MUSICRATING_SPOTIFY_API", "https://api.spotify.com"
 )
@@ -87,13 +89,13 @@ NOT_ALBUM_MSG = (
     "Это не ссылка на альбом Spotify. Пример: "
     "https://open.spotify.com/album/4LH4d3cOWNNsVw41Gqt2kv"
 )
-_NO_CONNECTION_MSG = "Нет соединения со Spotify. Проверьте интернет."
+_NO_CONNECTION_MSG = with_vpn_hint("Нет соединения со Spotify. Проверьте интернет.")
 # Тексты, означающие, что Spotify НЕ ДОСТУПЕН (сеть/блокировка, а не
 # неверная ссылка/ключи) — окно создания по ним открывает страницу
 # ключей с полем прокси
 CONNECTION_MESSAGES = (
     _NO_CONNECTION_MSG,
-    "Не удалось связаться со Spotify. Проверьте интернет.",
+    with_vpn_hint("Не удалось связаться со Spotify. Проверьте интернет."),
 )
 NO_CREDENTIALS_MSG = "Укажите ключи Spotify, чтобы загружать альбомы по ссылкам."
 BAD_CREDENTIALS_MSG = (
@@ -294,7 +296,7 @@ def _friendly_error(reply: QNetworkReply) -> str:
         QNetworkReply.NetworkError.ContentOperationNotPermittedError,
     ):
         return "Spotify отказал в доступе к этому адресу."
-    return "Не удалось связаться со Spotify. Проверьте интернет."
+    return with_vpn_hint("Не удалось связаться со Spotify. Проверьте интернет.")
 
 
 def _request(url: str, token: str | None = None) -> QNetworkRequest:

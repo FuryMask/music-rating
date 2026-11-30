@@ -861,7 +861,8 @@ player._observe(media(117_000, playing=False))
 player._busy = True
 player.progress.setValue(60_000)
 check("перемотка ожидает завершения текущего запроса",
-      player._queued_seek == 60_000 and not player.next_button.isEnabled())
+      player._queued_seek == 60_000 and not player.pause_button.isEnabled()
+      and player.next_button.isEnabled())
 player._on_media_result(player._generation, "poll", media(117_000, playing=False), True, "")
 player._on_media_result(player._generation, "seek", None, True, "")
 player._observe(media(117_000, playing=False))
@@ -881,12 +882,13 @@ check("сворачивание сохраняет паузу для оцени�
       and wizard._player_cells[0].text() == "8.5")
 record_call = player._call
 player._call = lambda *_: False
-player.next_button.click()
-check("стрелка запоминает нажатие во время чтения медиасессии",
-      player._pending_action == "tail" and not player.next_button.isEnabled())
+player.pause_button.click()
+check("Play запоминает нажатие во время чтения медиасессии",
+      player._pending_action == "tail" and not player.pause_button.isEnabled()
+      and player.next_button.isEnabled())
 player._call = record_call
 player._on_media_result(player._generation, "poll", media(117_000, playing=False), True, "")
-check("стрелка запрашивает воспроизведение финала", calls[-1] == "tail")
+check("Play запрашивает воспроизведение финала", calls[-1] == "tail")
 player._on_media_result(player._generation, "tail", None, True, "")
 player._observe(media(118_000))
 check("финальные секунды сохраняют оценки на экране без новой паузы",

@@ -78,6 +78,8 @@ from PySide6.QtNetwork import (
     QNetworkRequest,
 )
 
+from app.services.network_feedback import with_vpn_hint
+
 PAGE_BASE = os.environ.get("MUSICRATING_GENIUS_BASE", "https://genius.com")
 REQUEST_TIMEOUT_MS = 12000
 
@@ -111,7 +113,7 @@ NOT_ALBUM_MSG = (
     "Это не ссылка на альбом Genius. Пример: "
     "https://genius.com/albums/Artist/Album"
 )
-_NO_CONNECTION_MSG = "Нет соединения с Genius. Проверьте интернет."
+_NO_CONNECTION_MSG = with_vpn_hint("Нет соединения с Genius. Проверьте интернет.")
 _PARSE_FAIL_MSG = (
     "Не удалось разобрать страницу альбома Genius. Попробуйте ещё раз."
 )
@@ -248,7 +250,7 @@ def _friendly_error(reply: QNetworkReply) -> str:
         QNetworkReply.NetworkError.ContentOperationNotPermittedError,
     ):
         return "Genius отказал в доступе к этому адресу. Попробуйте ещё раз позже."
-    return "Не удалось связаться с Genius. Проверьте интернет."
+    return with_vpn_hint("Не удалось связаться с Genius. Проверьте интернет.")
 
 
 def _get_bytes(

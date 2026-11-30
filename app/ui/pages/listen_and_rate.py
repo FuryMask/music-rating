@@ -1,10 +1,12 @@
 """Fullscreen listening view for the local rating wizard."""
 
+import ctypes
+from ctypes import wintypes
 from threading import Event
 from time import monotonic
 
 from PySide6.QtCore import (
-    QEasingCurve, QEvent, QPoint, QRunnable, QSignalBlocker, QSize, Qt, QThreadPool,
+    QEasingCurve, QEvent, QPoint, QRect, QRunnable, QSignalBlocker, QSize, Qt, QThreadPool,
     QTimer, QVariantAnimation, Signal,
 )
 from PySide6.QtGui import QCursor, QPixmap
@@ -49,6 +51,22 @@ IDLE_SECONDS = 5
 IDLE_FADE_MS = 300
 SEEK_TIMEOUT = 2
 SEEK_TOLERANCE_MS = 750
+RESTORE_FRAME_MS = 16
+RESTORE_TIMEOUT = 0.2
+DWMWA_TRANSITIONS_FORCEDISABLED = 3
+
+
+def _set_native_transitions_disabled(window: QWidget, disabled: bool) -> bool:
+    if QApplication.platformName() != "windows":
+        return False
+    try:
+        set_attribute = ctypes.WinDLL("dwmapi").DwmSetWindowAttribute
+    except (OSError, AttributeError):
+        return False
+    set_attribute.argtypes = (wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD)
+    flag = wintypes.BOOL(disabled)
+    return set_attribute(int(window.winId()), DWMWA_TRANSITIONS_FORCEDISABLED,
+                         ctypes.byref(flag), ctypes.sizeof(flag)) == 0
 
 
 def _format_time(milliseconds: int) -> str:
@@ -157,6 +175,7 @@ class ListenAndRatePage(QWidget):
         super().__init__(parent)
         self.setObjectName("listenPage")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._backend = YandexDesktopSession()
         self._provider = "yandex"
         self._app_name = "Яндекс Музыка"
@@ -166,7 +185,7 @@ class ListenAndRatePage(QWidget):
         self._cleanup = None
         self._generation = 0
         self._client_opened = False
-        self._next_after = None
+        self._track_change: tuple[float, int, str] | None = None
         self._autoplay_at = None
         self._autoplay_cancel = None
         self._waiting_to_open = False
@@ -189,6 +208,8 @@ class ListenAndRatePage(QWidget):
         self._idle_widgets = []
         self._idle_effects = []
         self._was_maximized = False
+        self._windowed_geometry: QRect | None = None
+        self._restoring_window = False
         self._foreground_locked = False
         self._foreground_timer = QTimer(self, interval=75)
         self._foreground_timer.timeout.connect(self._check_foreground_guard)
@@ -337,10 +358,13 @@ class ListenAndRatePage(QWidget):
         self.fullscreen_button.clicked.connect(self._toggle_fullscreen)
         controls.addWidget(self.fullscreen_button)
         controls.addStretch()
+        self.previous_button = self._button("back", "Предыдущий трек")
+        self.previous_button.clicked.connect(self._previous_track)
+        controls.addWidget(self.previous_button)
         self.pause_button = self._button("pause", "Приостановить или возобновить трек")
         self.pause_button.clicked.connect(self._toggle_play)
-        self.next_button = self._button("arrow-right", "Дослушать трек и перейти дальше")
-        self.next_button.clicked.connect(self._continue_tail)
+        self.next_button = self._button("arrow-right", "Следующий трек")
+        self.next_button.clicked.connect(self._skip_track)
         controls.addWidget(self.pause_button)
         controls.addWidget(self.next_button)
         self._add_idle_widget(footer)
@@ -397,11 +421,22 @@ class ListenAndRatePage(QWidget):
         super().hideEvent(event)
 
     def eventFilter(self, obj, event) -> bool:
-        if event.type() == QEvent.Type.WindowStateChange and obj is self.window():
+        kind = event.type()
+        if kind == QEvent.Type.WindowStateChange and obj is self.window():
             self._sync_fullscreen_button()
-        elif (event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.Wheel, QEvent.Type.KeyPress)
-                and isinstance(obj, QWidget) and (obj is self or self.isAncestorOf(obj))):
-            self._record_activity()
+        elif kind in (QEvent.Type.MouseButtonPress, QEvent.Type.Wheel, QEvent.Type.KeyPress):
+            if isinstance(obj, QWidget) and (
+                obj is self or self.isAncestorOf(obj) or (kind == QEvent.Type.KeyPress and obj is self.window())
+            ):
+                self._record_activity()
+                if (kind == QEvent.Type.KeyPress
+                        and (event.key() in (Qt.Key.Key_F, ord("А")) or event.text().casefold() == "а")
+                        and event.modifiers() == Qt.KeyboardModifier.NoModifier
+                        and not isinstance(obj, QLineEdit)
+                        and not isinstance(QApplication.focusWidget(), QLineEdit)):
+                    if not event.isAutoRepeat():
+                        self._toggle_fullscreen()
+                    return True
         return super().eventFilter(obj, event)
 
     def _check_idle(self) -> None:
@@ -451,24 +486,52 @@ class ListenAndRatePage(QWidget):
         fullscreen = self.window().isFullScreen()
         self.fullscreen_button.setIcon(line_icon("windowed" if fullscreen else "fullscreen"))
         label = "Выйти из полноэкранного режима" if fullscreen else "Полноэкранный режим"
-        self.fullscreen_button.setToolTip(label)
+        self.fullscreen_button.setToolTip(f"{label} (F)")
         self.fullscreen_button.setAccessibleName(label)
 
     def _toggle_fullscreen(self) -> None:
+        if self._restoring_window:
+            return
         window = self.window()
         if window.isFullScreen():
             self.restore_windowed()
         else:
             self._was_maximized = window.isMaximized()
+            self._windowed_geometry = window.geometry()
             window.setWindowState(window.windowState() | Qt.WindowState.WindowFullScreen)
 
     def restore_windowed(self) -> None:
         window = self.window()
-        if window.isFullScreen():
-            state = window.windowState() & ~(Qt.WindowState.WindowFullScreen | Qt.WindowState.WindowMaximized)
-            if self._was_maximized:
-                state |= Qt.WindowState.WindowMaximized
+        if not window.isFullScreen() or self._restoring_window:
+            return
+        state = window.windowState() & ~(Qt.WindowState.WindowFullScreen | Qt.WindowState.WindowMaximized)
+        if self._was_maximized:
+            state |= Qt.WindowState.WindowMaximized
+        geometry, self._windowed_geometry = self._windowed_geometry, None
+
+        self._restoring_window = True
+        updates_enabled = window.updatesEnabled()
+        window.setUpdatesEnabled(False)
+        transitions_disabled = _set_native_transitions_disabled(window, True)
+        try:
             window.setWindowState(state)
+            if (not self._was_maximized and geometry is not None and window.geometry() != geometry
+                    and any(screen.availableGeometry().intersects(geometry) for screen in QApplication.screens())):
+                window.setGeometry(geometry)
+        finally:
+            deadline = monotonic() + RESTORE_TIMEOUT
+
+            def finish_restore() -> None:
+                # Qt can deliver the final maximized geometry after setWindowState returns.
+                if geometry is not None and window.geometry() != geometry and monotonic() < deadline:
+                    QTimer.singleShot(RESTORE_FRAME_MS, window, finish_restore)
+                    return
+                if transitions_disabled:
+                    _set_native_transitions_disabled(window, False)
+                window.setUpdatesEnabled(updates_enabled)
+                self._restoring_window = False
+
+            QTimer.singleShot(0, window, finish_restore)
 
     def _set_wave_error(self, error: str) -> None:
         self.wave_status.setText(error)
@@ -536,7 +599,7 @@ class ListenAndRatePage(QWidget):
         )
         self.progress.setEnabled(enabled)
         if enabled:
-            hint = "Нажмите или перетащите ползунок. Финальные 3 секунды — через стрелку."
+            hint = "Нажмите или перетащите ползунок. Чтобы дослушать трек после оценки, нажмите Play."
         elif self._phase == "tail":
             hint = "Перемотка недоступна во время финальных секунд."
         elif self._matched and not self._can_seek:
@@ -550,7 +613,7 @@ class ListenAndRatePage(QWidget):
             return
         self._queued_seek = self._seek_limit(position)
         if self._phase == "gate":
-            self.next_button.setEnabled(False)
+            self.pause_button.setEnabled(False)
         self._dispatch_seek()
         self._sync_seek_control()
 
@@ -562,7 +625,7 @@ class ListenAndRatePage(QWidget):
             self._update_timeline(self._position_ms, self._duration_ms)
             self._sync_seek_control()
             if self._phase == "gate":
-                self.next_button.setEnabled(not self._rating_invalid)
+                self.pause_button.setEnabled(not self._rating_invalid)
             return
         if self._call("seek", seek_ms=target):
             self._seek_target = target
@@ -584,7 +647,7 @@ class ListenAndRatePage(QWidget):
         self._update_timeline(self._position_ms, self._duration_ms)
         self._sync_seek_control()
         if self._phase == "gate":
-            self.next_button.setEnabled(not self._rating_invalid)
+            self.pause_button.setEnabled(not self._rating_invalid)
 
     def _button(self, icon: str, description: str) -> HoverButton:
         button = HoverButton(parent=self)
@@ -637,6 +700,8 @@ class ListenAndRatePage(QWidget):
             self.album_link.setFocus()
 
     def _set_link_visible(self, visible: bool) -> None:
+        if not visible and self.album_link.hasFocus():
+            self.setFocus()
         self.album_link.setVisible(visible)
         self.load_button.setVisible(visible)
 
@@ -707,13 +772,14 @@ class ListenAndRatePage(QWidget):
         self._update_timeline(0, self._queue[index].duration_ms if self._queue else 0)
         self._matched = False
         self._playing = False
+        self.previous_button.setEnabled(bool(self._queue) and index > 0)
         self.pause_button.setEnabled(False)
-        self.next_button.setEnabled(False)
+        self.next_button.setEnabled(bool(self._queue))
         self.retry_button.hide()
         self._set_ratings_visible(False)
         self.track_changed.emit(index)
 
-    def _request_track(self) -> None:
+    def _request_track(self, *, from_index: int | None = None, action: str = "next") -> None:
         if not self._queue:
             return
         self._cancel_autoplay()
@@ -723,17 +789,22 @@ class ListenAndRatePage(QWidget):
         self._reset_seek()
         self._matched = False
         self._phase = "waiting"
-        self._deadline = monotonic() + START_TIMEOUT
+        now = monotonic()
+        self._deadline = now + START_TIMEOUT
+        if from_index is not None:
+            grace = TRACK_CHANGE_GRACE if action == "next" else 0
+            self._track_change = now + grace, from_index, action
         self._play_requested = False
         self._update_timeline(0, self._queue[self._index].duration_ms)
         self.pause_button.setEnabled(False)
-        self.next_button.setEnabled(False)
+        self.next_button.setEnabled(True)
         self._set_ratings_visible(False)
         self.retry_button.hide()
-        self._waiting_to_open = self._index == 0 and not self._client_opened
+        start_album = self._index == 0 and self._track_change is None
+        self._waiting_to_open = start_album and not self._client_opened
         self.status.setText(f"Ожидаем трек в «{self._app_name}»…")
-        if self._index == 0:
-            self._autoplay_at = monotonic()
+        if start_album:
+            self._autoplay_at = now
         self._poll.start()
         self._poll_player()
 
@@ -823,7 +894,7 @@ class ListenAndRatePage(QWidget):
         generation = self._generation
         command = {"start": "play", "tail": "play", "play": "play",
                    "gate": "pause", "pause": "pause", "cleanup": "pause",
-                   "seek": "seek", "next": "next"}.get(action)
+                   "seek": "seek", "next": "next", "skip": "next", "previous": "previous"}.get(action)
         if track is None:
             track = self._queue[self._index]
         emit = self._media_result.emit
@@ -841,6 +912,9 @@ class ListenAndRatePage(QWidget):
             self._call("cleanup", track, backend=backend)
             return
         if generation != self._generation or action == "cleanup":
+            return
+        if action in ("previous", "skip"):
+            self._autoplay_at = monotonic() + (AUTOPLAY_GRACE if accepted and not error else 0)
             return
         if action == "next":
             if not accepted or error:
@@ -892,17 +966,14 @@ class ListenAndRatePage(QWidget):
             if self._phase == "tail" and snapshot is not None:
                 self._advance(snapshot)
             elif self._phase in ("waiting", "tail"):
-                if (self._phase == "waiting" and self._autoplay_at is not None
-                        and self._autoplay_at <= now < self._deadline):
-                    self._start_autoplay(track)
-                elif (self._phase == "waiting" and self._next_after is not None
-                        and self._next_after <= now < self._deadline and snapshot is not None
-                        and self._queue[self._index - 1].matches(snapshot)):
-                    if self._call("next", self._queue[self._index - 1]):
-                        self._next_after = None
-                elif now >= self._deadline:
+                if now >= self._deadline:
                     self._fail(f"Включите показанный трек в «{self._app_name}». Ожидаем медиасессию…",
                                listen=self._phase == "waiting")
+                elif self._phase == "waiting":
+                    if self._autoplay_at is not None and self._autoplay_at <= now:
+                        self._start_autoplay(track)
+                    elif self._track_change is not None:
+                        self._try_track_change(track, snapshot, now)
             else:
                 self._fail(f"В «{self._app_name}» играет другой трек или медиасессия закрыта.")
             return
@@ -912,7 +983,7 @@ class ListenAndRatePage(QWidget):
         if self._waiting_to_open:
             self._waiting_to_open = False
             self._client_opened = True
-        self._next_after = None
+        self._track_change = None
         self._playing = snapshot.playing
         if self._playing and self._foreground_locked:
             self._check_foreground_guard()
@@ -930,7 +1001,6 @@ class ListenAndRatePage(QWidget):
                 self._seek_notice_until = 0.0
                 if self._phase == "gate" and target < duration - PAUSE_MS:
                     self._phase = "playing"
-                    self.next_button.setEnabled(False)
             elif now >= self._seek_deadline:
                 self._seek_failed()
             else:
@@ -968,7 +1038,7 @@ class ListenAndRatePage(QWidget):
         if self._phase == "gate":
             self._sync_seek_control()
             if snapshot.playing:
-                self.next_button.setEnabled(False)
+                self.pause_button.setEnabled(False)
                 self._call("gate")
             elif self._seek_notice_until and now >= self._seek_notice_until:
                 self._seek_notice_until = 0.0
@@ -1002,12 +1072,15 @@ class ListenAndRatePage(QWidget):
     def _pause_for_ratings(self) -> None:
         self._phase = "gate"
         self._set_ratings_visible(True)
-        self.pause_button.setEnabled(False)
-        self.status.setText("Пауза перед финалом · выставьте оценки и нажмите стрелку")
-        self.next_button.setEnabled(not self._rating_invalid and self._queued_seek is None)
+        self.pause_button.setEnabled(not self._rating_invalid
+                                     and self._queued_seek is None and self._seek_target is None)
+        self.status.setText("Пауза для оценки · ▶ дослушать · → следующий трек")
         self._sync_seek_control()
 
     def _toggle_play(self) -> None:
+        if self._phase == "gate":
+            self._continue_tail()
+            return
         if self._phase not in ("playing", "tail"):
             return
         if not self._call("pause" if self._playing else "play"):
@@ -1016,7 +1089,7 @@ class ListenAndRatePage(QWidget):
     def _continue_tail(self) -> None:
         if (self._phase == "gate" and not self._rating_invalid
                 and self._queued_seek is None and self._seek_target is None):
-            self.next_button.setEnabled(False)
+            self.pause_button.setEnabled(False)
             if not self._call("tail"):
                 self._pending_action = "tail"
 
@@ -1026,22 +1099,50 @@ class ListenAndRatePage(QWidget):
         self.rating_error.setVisible(invalid)
         if self._ratings_requested:
             self._layout_ratings()
-        self.next_button.setEnabled(self._phase == "gate" and not invalid
-                                    and self._pending_action != "tail"
-                                    and self._queued_seek is None and self._seek_target is None)
+        if self._phase == "gate":
+            self.pause_button.setEnabled(not invalid and self._pending_action != "tail"
+                                         and self._queued_seek is None and self._seek_target is None)
+
+    def _try_track_change(self, track, snapshot, now: float) -> None:
+        change_at, from_index, action = self._track_change
+        if now < change_at:
+            return
+        source = self._queue[from_index]
+        if snapshot is not None and source.matches(snapshot):
+            if self._call(action, source):
+                self._track_change = None
+        elif action != "next":
+            self._track_change = None
+            self._start_autoplay(track)
+
+    def _previous_track(self) -> None:
+        if not self.previous_button.isEnabled():
+            return
+        from_index = self._index
+        self._show_track(from_index - 1)
+        self._request_track(from_index=from_index, action="previous")
+
+    def _skip_track(self) -> None:
+        if not self._queue or self._phase == "idle":
+            return
+        if self._index + 1 == len(self._queue):
+            self.completed.emit()
+            return
+        from_index = self._index
+        self._show_track(from_index + 1)
+        self._request_track(from_index=from_index, action="skip")
 
     def _advance(self, snapshot) -> None:
         if self._index + 1 == len(self._queue):
             self.completed.emit()
             return
-        was_playing = snapshot.playing
-        self._show_track(self._index + 1)
-        if self._queue[self._index].matches(snapshot) and was_playing and snapshot.position_ms < 10_000:
+        from_index = self._index
+        self._show_track(from_index + 1)
+        if self._queue[self._index].matches(snapshot) and snapshot.playing and snapshot.position_ms < 10_000:
             self._phase = "playing"
             self._observe(snapshot)
         else:
-            self._next_after = monotonic() + TRACK_CHANGE_GRACE
-            self._request_track()
+            self._request_track(from_index=from_index)
 
     def _fail(self, message: str, *, retry: bool = True, listen: bool = False) -> None:
         self._release_foreground_guard()
@@ -1058,7 +1159,7 @@ class ListenAndRatePage(QWidget):
                                   else f"Открыть «{self._app_name}»")
         self.retry_button.setVisible(retry)
         self.pause_button.setEnabled(False)
-        self.next_button.setEnabled(False)
+        self.next_button.setEnabled(bool(self._queue))
 
     def stop(self) -> None:
         self._release_foreground_guard()
@@ -1070,7 +1171,9 @@ class ListenAndRatePage(QWidget):
         self._set_ratings_visible(False)
         self._ratings_animation.stop()
         self._apply_rating_progress(0.0)
-        self._next_after = None
+        self.previous_button.setEnabled(False)
+        self.next_button.setEnabled(False)
+        self._track_change = None
         self._generation += 1
         self._pending_action = None
         self._reset_seek()

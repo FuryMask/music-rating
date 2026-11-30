@@ -33,6 +33,8 @@ from PySide6.QtNetwork import (
     QNetworkRequest,
 )
 
+from app.services.network_feedback import with_vpn_hint
+
 API_BASE = os.environ.get("MUSICRATING_DEEZER_API", "https://api.deezer.com")
 REQUEST_TIMEOUT_MS = 12000
 
@@ -41,7 +43,7 @@ NOT_ALBUM_MSG = (
     "Это не ссылка на альбом Deezer. Пример: "
     "https://www.deezer.com/album/123456"
 )
-_NO_CONNECTION_MSG = "Нет соединения с Deezer. Проверьте интернет."
+_NO_CONNECTION_MSG = with_vpn_hint("Нет соединения с Deezer. Проверьте интернет.")
 
 
 class DeezerError(Exception):
@@ -143,7 +145,7 @@ def _friendly_error(reply: QNetworkReply) -> str:
         QNetworkReply.NetworkError.ContentOperationNotPermittedError,
     ):
         return "Deezer отказал в доступе к этому адресу."
-    return "Не удалось связаться с Deezer. Проверьте интернет."
+    return with_vpn_hint("Не удалось связаться с Deezer. Проверьте интернет.")
 
 
 def _get_bytes(url: str) -> tuple[bytes, str]:
