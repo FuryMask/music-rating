@@ -3,6 +3,7 @@
 import hashlib
 import json
 import mimetypes
+import re
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -19,6 +20,16 @@ ARTWORK = "/storage/v1/object/music-rating-artwork"
 SHARED_ARTWORK = "/storage/v1/object/music-rating-shared-artwork"
 SHARED_STATUS = "/rest/v1/rpc/music_rating_shared_status"
 SHARED_UPLOAD = "/rest/v1/rpc/music_rating_shared_upload"
+PROFILE_AVATARS = "/rest/v1/music_rating_profile_avatars"
+SET_PROFILE_AVATAR = "/rest/v1/rpc/music_rating_set_profile_avatar"
+MAX_PROFILE_AVATAR = 16384
+
+
+def profile_avatar_data(value) -> str:
+    if (isinstance(value, str) and 4 <= len(value) <= MAX_PROFILE_AVATAR
+            and len(value) % 4 == 0 and re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", value)):
+        return value
+    return ""
 
 
 class CloudError(Exception):
@@ -254,6 +265,17 @@ class CloudLibrary:
                                 user.get("created_at") or "")
         except (ValueError, TypeError):
             raise CloudError("Supabase вернул неверный идентификатор аккаунта.") from None
+
+    def save_profile_avatar(self, session: CloudSession, avatar: str) -> None:
+        if not profile_avatar_data(avatar):
+            raise CloudError("Не удалось подготовить изображение аватара.")
+        self._request(SET_PROFILE_AVATAR, body={"p_avatar": avatar}, session=session)
+
+    def profile_avatar(self, session: CloudSession) -> str:
+        rows = self._request(f"{PROFILE_AVATARS}?select=avatar&user_id=eq.{session.user_id}", session=session)
+        if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+            return profile_avatar_data(rows[0].get("avatar"))
+        return ""
 
     def shared_status(self, session: CloudSession, *, download: bool = False) -> dict:
         status = self._request(SHARED_STATUS, body={"p_download": download}, session=session)

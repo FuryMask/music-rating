@@ -909,8 +909,8 @@ class CreateAlbumOverlay(QWidget):
     def _ensure_artist(self, name: str, photo_url: str | None,
                        get_photo) -> ArtistDraft:
         """Исполнитель в базе (добавить при необходимости) → черновик."""
-        photo_path = get_photo(photo_url)
         artist = STORE.find_artist(name)
+        photo_path = get_photo(photo_url) if artist is None or not artist.photo_path else None
         if artist is None:
             STORE.add_artist(name, photo_path=photo_path)
             return ArtistDraft(

@@ -323,8 +323,11 @@ win.list_page.play_drop_animation()
 check("список: карточки падают (эффект активен)",
       any(w.graphicsEffect() is not None for w in list_finals)
       and win.list_page.btn_back.graphicsEffect() is not None)
+check("список: карточки прозрачны до начала анимации",
+      all(w.graphicsEffect().opacity() == 0.0 for w in list_finals))
+app.processEvents()
 check("список: карточки подняты вверх перед падением",
-      all(w.y() == pos[1] - 24 for w, pos in list_finals.items()))
+      all(w.y() < pos[1] for w, pos in list_finals.items()))
 QTest.qWait(DROP_MS + 250)
 check("список: анимация завершена, эффекты сняты",
       all(w.graphicsEffect() is None for w in list_finals)
@@ -347,8 +350,11 @@ win.artist_page.play_drop_animation()
 check("дискография: шапка падает (эффект активен)",
       win.artist_page.photo.graphicsEffect() is not None
       and win.artist_page.lbl_name.graphicsEffect() is not None)
+check("дискография: шапка прозрачна до начала анимации",
+      all(w.graphicsEffect().opacity() == 0.0 for w, _ in disc_finals))
+app.processEvents()
 check("дискография: виджеты подняты вверх",
-      all(w.y() == pos.y() - 24 for w, pos in disc_finals))
+      all(w.y() < pos.y() for w, pos in disc_finals))
 QTest.qWait(DROP_MS + 250)
 check("дискография: анимация завершена",
       win.artist_page.photo.graphicsEffect() is None

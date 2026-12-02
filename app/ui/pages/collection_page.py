@@ -15,14 +15,14 @@
 Пустой список — приглушённое «Пока пусто».
 """
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from app.store import STORE
 from app.ui.pages.album_detail import BackButton
 from app.ui.widgets.album_card import AlbumCard
 from app.ui.widgets.artist_card import ArtistCard
-from app.ui.widgets.drop_animation import run_drop_in
+from app.ui.widgets.drop_animation import queue_drop_in
 from app.ui.widgets.flow_layout import FlowLayout
 from app.ui.widgets.motion import SmoothScrollArea
 
@@ -117,10 +117,7 @@ class CollectionPage(SmoothScrollArea):
             cards = [self._album_card(album) for album in albums]
 
         self._fill(cards)
-        # Анимация «падения сверху» (Task 31): карточки, заголовок и
-        # кнопка «назад» падают с проявлением за 0.250 с. Отложенный
-        # запуск: к моменту таймера страница уже показана и скомпонована
-        QTimer.singleShot(0, self.play_drop_animation)
+        self.play_drop_animation()
 
     def play_drop_animation(self) -> None:
         """«Смотреть все» открывается: содержимое падает сверху."""
@@ -128,7 +125,7 @@ class CollectionPage(SmoothScrollArea):
         widgets.extend(
             self.grid.itemAt(i).widget() for i in range(self.grid.count())
         )
-        run_drop_in(widgets, block_container=self)
+        queue_drop_in(self, widgets, block_container=self)
 
     # --- Внутреннее ---
     def _fill(self, cards: list[QWidget]) -> None:

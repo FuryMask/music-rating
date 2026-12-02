@@ -10,9 +10,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import QApplication, QLineEdit, QPushButton
 
 ROOT = Path(__file__).resolve().parents[1]
 if os.environ.get("MUSICRATING_CHECK_ROOT") != str(ROOT):
@@ -23,7 +24,7 @@ from app.models import AlbumDraft, ArtistDraft, TrackDraft
 from app.services.cloud_library import SHARED_ARTWORK, SHARED_STATUS, SHARED_UPLOAD, CloudLibrary, CloudSession
 from app.services.shared_library import baseline, comparison_items, download_plan, upload_plan
 from app.store import COVERS_DIR, MusicStore, STORE
-from app.theme import apply_theme
+from app.theme import BG_MAIN, apply_theme, themed_color
 from app.ui.main_window import MainWindow
 
 USER_ID = "33d07720-0f58-45c2-aa60-4767541747c2"
@@ -165,6 +166,13 @@ class CloudUploadTest(unittest.TestCase):
 
                 dialog.email.setText("test@example.test")
                 dialog.password.setText("test-cloud-password")
+                self.assertEqual(dialog.password.echoMode(), QLineEdit.EchoMode.Password)
+                dialog.password_visibility.trigger()
+                self.assertEqual(dialog.password.echoMode(), QLineEdit.EchoMode.Normal)
+                self.assertEqual(dialog.password.displayText(), "test-cloud-password")
+                dialog.password_visibility.trigger()
+                self.assertEqual(dialog.password.echoMode(), QLineEdit.EchoMode.Password)
+                self.assertEqual(dialog.password.text(), "test-cloud-password")
                 dialog._authenticate(register=True)
                 self.assertTrue(wait_for(lambda: dialog.pages.currentWidget() is dialog.verify_email), dialog.status.text())
                 dialog._show_sign_in()
@@ -197,8 +205,12 @@ class CloudUploadTest(unittest.TestCase):
                 server.fail_upload = False
                 dialog._show_confirm()
                 dialog.yes_button.click()
-                self.assertTrue(wait_for(lambda: "Данные загружены" in dialog.status.text()))
+                self.assertTrue(wait_for(lambda: dialog.pages.currentWidget() is dialog.upload_success))
                 self.assertEqual(server.upload_count, 1)
+                self.assertIn("Обновлено записей", dialog.status.text())
+                self.assertTrue(dialog.upload_ok_button.isVisible())
+                dialog.upload_ok_button.click()
+                self.assertFalse(dialog.isVisible())
                 self.assertEqual(set(kind for kind, _ in server.items), {"album", "artist", "rating"})
                 self.assertEqual(len(server.images), 1)
                 own_rating = f"{album.cloud_id}:{USER_ID}"
@@ -208,7 +220,7 @@ class CloudUploadTest(unittest.TestCase):
                 self.assertNotIn("password", json.dumps(list(server.items.values())))
                 self.assertEqual(len(STORE.albums), 1)
 
-                dialog._show_confirm()
+                dialog.open()
                 dialog.yes_button.click()
                 self.assertTrue(wait_for(lambda: "Нет данных" in dialog.status.text()))
                 self.assertEqual(server.upload_count, 1)
@@ -219,8 +231,11 @@ class CloudUploadTest(unittest.TestCase):
                 self.assertEqual(button.text(), "")
                 self.assertFalse(button.icon().isNull())
                 server.missing_schema = True
-                button.click()
+                with patch("app.ui.dialogs.cloud_upload_dialog._make_blurred") as blur:
+                    button.click()
+                blur.assert_not_called()
                 self.assertEqual(dialog.confirm_title.text(), "Сравнивание...")
+                self.assertIsNone(dialog._background)
                 self.assertTrue(wait_for(lambda: "Возможно требуется VPN" in dialog.status.text()))
                 self.assertTrue(dialog.fetch_close_button.isVisible())
                 self.assertTrue(dialog.fetch_retry_button.isVisible())
@@ -231,6 +246,11 @@ class CloudUploadTest(unittest.TestCase):
                 self.assertTrue(dialog.fetch_close_button.isVisible())
                 self.assertFalse(dialog.fetch_retry_button.isVisible())
                 self.assertFalse(dialog.fetch_preview_button.isVisible())
+                background = dialog.grab().toImage()
+                expected_color = themed_color(BG_MAIN).rgba()
+                self.assertEqual(background.pixel(12, 12), expected_color)
+                self.assertEqual(background.pixel(background.width() - 13, background.height() - 13),
+                                 expected_color)
                 dialog.fetch_close_button.click()
                 self.assertTrue(button.isEnabled())
 
@@ -277,13 +297,25 @@ class CloudUploadTest(unittest.TestCase):
 
                 window.open_rate_album(album)
                 wizard = window._rate_overlay
-                self.assertEqual(set(wizard.rater_buttons), set(MEMBERS))
-                wizard.rater_buttons[USER_ID].click()
+                self.assertTrue(MEMBERS.keys() <= wizard.rater_buttons.keys())
+                self.assertTrue(all(wizard.rater_buttons[key].isChecked() for key in MEMBERS))
+                wizard.rater_buttons["кирилл"].click()
                 wizard.go_to_step(1)
-                self.assertEqual(wizard._values, [[8.5]])
+                self.assertEqual(wizard._values, [[8.5, 7.0, None]])
                 wizard._cells[0][0].setText("9")
+                wizard._cells[0][2].setText("8")
                 wizard._finish()
-                self.assertEqual(dict(zip(album.ratings.rater_ids, album.ratings.values[0])), {USER_ID: 9.0, OTHER_ID: 7})
+                self.assertEqual(dict(zip(album.ratings.rater_ids, album.ratings.values[0])),
+                                 {USER_ID: 9.0, OTHER_ID: 7, None: 8.0})
+                window.open_rate_album(album)
+                self.assertTrue(wizard.rater_buttons["кирилл"].isChecked())
+                for key in MEMBERS:
+                    wizard.rater_buttons[key].click()
+                with patch.object(sys, "excepthook") as on_unhandled_error:
+                    wizard.go_to_step(1)
+                on_unhandled_error.assert_not_called()
+                self.assertEqual(wizard._values, [[8.0]])
+                wizard.hide()
 
                 button.click()
                 self.assertTrue(wait_for(lambda: dialog.confirm_title.text() == "Базы совпадают"))
@@ -294,9 +326,9 @@ class CloudUploadTest(unittest.TestCase):
                 dialog.open()
                 dialog.preview_button.click()
                 self.assertTrue(wait_for(lambda: dialog.pages.currentWidget() is dialog.preview))
-                self.assertEqual([dialog.tree.topLevelItem(i).childCount() for i in range(3)], [0, 0, 1])
+                self.assertEqual([dialog.tree.topLevelItem(i).childCount() for i in range(3)], [0, 0, 2])
                 dialog.preview_upload_button.click()
-                self.assertTrue(wait_for(lambda: "Данные загружены" in dialog.status.text()))
+                self.assertTrue(wait_for(lambda: dialog.pages.currentWidget() is dialog.upload_success))
                 self.assertEqual(list(server.items["rating", own_rating]["payload"]["scores"].values()), [9])
                 self.assertEqual(list(server.items["rating", f"{album.cloud_id}:{OTHER_ID}"]["payload"]["scores"].values()), [7])
                 state = dialog._cloud.shared_status(second_session, download=True)
@@ -305,7 +337,9 @@ class CloudUploadTest(unittest.TestCase):
                 self.assertEqual((len(restored), len(artists), skipped), (1, 1, 0))
                 self.assertEqual(STORE.resolve(restored[0].cover_path).read_bytes(), b"fixture image")
                 self.assertEqual(dict(zip(restored[0].ratings.rater_ids, restored[0].ratings.values[0])),
-                                 {USER_ID: 9, OTHER_ID: 7})
+                                 {USER_ID: 9, OTHER_ID: 7, None: 8})
+                guest_column = restored[0].ratings.rater_ids.index(None)
+                self.assertEqual(restored[0].ratings.rater_names[guest_column], "Кирилл")
                 # A stale PC must not re-upload a column which hasn't changed locally.
                 second_album.ratings = replace(album.ratings, rater_names=["Участник"], rater_ids=[USER_ID], values=[[8.5]])
                 old_state = {**state, "shared": [row if row["item_id"] != own_rating else
@@ -317,6 +351,37 @@ class CloudUploadTest(unittest.TestCase):
                 self.assertIn("Только в облаке", changes[f"{album.cloud_id}:{OTHER_ID}"])
                 stale, _, _, _ = upload_plan(second_store, state, prior)
                 self.assertEqual(stale, [])
+                dialog.upload_ok_button.click()
+
+                # Remove one previously synced participant while keeping the other columns.
+                window.open_album(album)
+                self.assertEqual(window.album_page.btn_rate.text(), "Редактировать оценку")
+                window.album_page.btn_rate.click()
+                wizard.rater_buttons[OTHER_ID].click()
+                wizard.go_to_step(1)
+                self.assertEqual(wizard._values, [[9.0, 8.0]])
+                wizard.go_to_step(2)
+                wizard.btn_next.click()
+                self.assertEqual(album.ratings.rater_names, ["Участник", "Кирилл"])
+                self.assertEqual(STORE.rating_removals()[album.id], [["Володя", OTHER_ID]])
+                pending = STORE.rating_removals()
+                self.assertEqual(comparison_items(STORE, state, MEMBERS, baseline(STORE), removals=pending), [])
+                dialog.open()
+                dialog.yes_button.click()
+                self.assertTrue(wait_for(lambda: dialog.pages.currentWidget() is dialog.upload_success))
+                dialog.upload_ok_button.click()
+                self.assertEqual(STORE.rating_removals(), {})
+                self.assertEqual(server.items["rating", f"{album.cloud_id}:{OTHER_ID}"]["payload"]["scores"], {})
+
+                synced_store = SimpleNamespace(albums=restored, artists=artists, resolve=STORE.resolve)
+                _, old_receipts, _, _ = upload_plan(synced_store, state, {})
+                updated = dialog._cloud.shared_status(second_session, download=True)
+                preview = comparison_items(synced_store, updated, MEMBERS, old_receipts)
+                self.assertEqual(len(preview), 1)
+                self.assertIn("Оценка удалена в облаке", preview[0].label)
+                refreshed, _, _, _ = download_plan(dialog._cloud, second_session, synced_store, updated, old_receipts)
+                self.assertEqual(dict(zip(refreshed[0].ratings.rater_names, refreshed[0].ratings.values[0])),
+                                 {"Участник": 9, "Кирилл": 8})
 
                 if sys.platform == "win32":
                     reopened = MainWindow()
@@ -325,6 +390,7 @@ class CloudUploadTest(unittest.TestCase):
                         reopened.show()
                         reopened.start_cloud()
                         self.assertTrue(wait_for(lambda: reopened._cloud_upload.confirm_title.text() == "Базы совпадают"))
+                        self.assertIsNone(reopened._cloud_upload._background)
                         reopened._cloud_upload.fetch_close_button.click()
                         self.assertEqual(server.refreshes, 1)
                         settings = reopened._cloud_upload._settings

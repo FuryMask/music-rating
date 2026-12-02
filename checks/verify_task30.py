@@ -57,8 +57,8 @@ class _StubBackfiller(QObject):
 
 bf.ArtBackfiller = _StubBackfiller
 
-from app.models import AlbumDraft, TrackDraft
-from app.store import STORE
+from app.models import AlbumDraft, ArtistDraft, TrackDraft
+from app.store import STORE, MusicStore
 from checks.fixtures.library import populate_library
 
 populate_library(STORE)
@@ -154,18 +154,13 @@ check("Esc закрывает диалог и сохраняет страниц�
       not dlg.isVisible() and dlg._background is None and win.pages.currentWidget() is win.album_page)
 check("поиск остаётся доступен", search.isEnabled())
 
-print("--- 5. Кнопка «Выгрузить» на странице альбома ---")
+print("--- 5. Действия на странице альбома ---")
 win.open_album(album0)
 QTest.qWait(50)
-up = win.album_page.btn_upload
-check("кнопка «Выгрузить» есть", up is not None)
-check("текст «Выгрузить»", up.text() == "Выгрузить")
-check("неактивна", not up.isEnabled())
-check("подсказка «В разработке»", up.toolTip() == "В разработке")
-check("слева от «Редактировать»",
-      up.x() + up.width() < win.album_page.btn_edit.x())
-check("в одном ряду с «Редактировать»",
-      abs(up.y() - win.album_page.btn_edit.y()) <= 6)
+check("на странице альбома нет кнопки «Выгрузить»",
+      all(button.text() != "Выгрузить" for button in win.album_page.findChildren(QPushButton)))
+check("«Редактировать» и «Удалить» по-прежнему доступны",
+      win.album_page.btn_edit.isVisible() and win.album_page.btn_delete.isVisible())
 
 # ============================================================
 print("--- 6. Профиль: вкладки «Данные» и «Настройки» ---")
@@ -422,6 +417,60 @@ check("после оценки альбом переходит в оценённ
 win.sidebar._destinations["recent"].click()
 check("боковой раздел недавних оценок показывает полный список",
       shown_albums() == {album.id for album in STORE.albums if album.rating is not None})
+
+# ============================================================
+print("--- 13. Удаление исполнителя ---")
+artist = STORE.add_artist("Исполнитель для удаления")
+assert artist is not None
+coartist = STORE.add_artist("Соавтор для проверки удаления")
+assert coartist is not None
+credit = ArtistDraft(artist.name, existing=True)
+co_credit = ArtistDraft(coartist.name, existing=True)
+credit_album = STORE.add_album(AlbumDraft(
+    title="Проверка удаления исполнителя",
+    year="2026",
+    artists=[credit, co_credit],
+    tracks=[TrackDraft("Проверка соавтора", [credit, co_credit]), TrackDraft("Сольный трек", [credit])],
+))
+STORE.rate_album(credit_album, [artist.name], [[8.0], [9.0]])
+win.open_album(credit_album)
+win.open_artist_by_name(artist.name)
+check("на странице исполнителя доступна кнопка «Удалить»",
+      win.artist_page.btn_delete.isVisible() and win.artist_page.btn_delete.text() == "Удалить")
+win.artist_page.btn_delete.click()
+delete_overlay = win._delete_overlay
+check("появляется окно подтверждения удаления исполнителя",
+      delete_overlay.isVisible()
+      and delete_overlay.lbl_title.text() == "Удалить исполнителя?"
+      and artist.name in delete_overlay.lbl_body.text())
+delete_overlay.btn_cancel.click()
+check("отмена оставляет исполнителя и его связи на месте",
+      not delete_overlay.isVisible()
+      and STORE.find_artist(artist.name) is artist
+      and credit_album.artist_names == [artist.name, coartist.name])
+
+win.artist_page.btn_delete.click()
+delete_overlay.btn_delete.click()
+check("удаление возвращает на страницу исходного альбома",
+      STORE.find_artist(artist.name) is None
+      and win.pages.currentWidget() is win.album_page)
+check("в альбоме и треках сохраняются соавтор, треки и оценки",
+      credit_album.artist_names == [coartist.name]
+      and [[credit.name for credit in track.artists] for track in credit_album.tracks]
+      == [[coartist.name], []]
+      and credit_album.ratings.rater_names == [artist.name]
+      and credit_album.ratings.values == [[8.0], [9.0]])
+reopened = MusicStore()
+try:
+    saved_album = next(album for album in reopened.albums if album.id == credit_album.id)
+    check("удаление и оценки сохраняются после повторного чтения базы",
+          reopened.find_artist(artist.name) is None
+          and saved_album.artist_names == [coartist.name]
+          and [[credit.name for credit in track.artists] for track in saved_album.tracks]
+          == [[coartist.name], []]
+          and saved_album.ratings.values == [[8.0], [9.0]])
+finally:
+    reopened._conn.close()
 
 # ============================================================
 QTest.qWait(100)

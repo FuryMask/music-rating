@@ -66,6 +66,7 @@ DATA_DIR = _data_directory()
 COVERS_DIR = DATA_DIR / "covers"
 DB_FILE = DATA_DIR / "library.db"       # база SQL
 LIBRARY_FILE = DATA_DIR / "library.json"  # прежний формат (для переноса)
+RATING_REMOVALS = "rating-removals"
 
 # Имя базы внутри экспортного ZIP-архива (см. export_library)
 EXPORT_DB_ENTRY = "library.db"
@@ -214,12 +215,28 @@ class MusicStore:
     def cloud_state(self, key: str) -> str | None:
         return self._meta_get(f"cloud_sync:{key}")
 
-    def record_cloud_upload(self, key: str, value: str, album_ids: dict[str, str]) -> None:
+    def rating_removals(self) -> dict[str, list[list[str | None]]]:
+        try:
+            state = json.loads(self.cloud_state(RATING_REMOVALS) or "{}")
+        except ValueError:
+            return {}
+        if not isinstance(state, dict):
+            return {}
+        return {key: [entry for entry in entries if isinstance(entry, list) and len(entry) == 2
+                      and isinstance(entry[0], str) and (entry[1] is None or isinstance(entry[1], str))]
+                for key, entries in state.items() if isinstance(entries, list)}
+
+    def record_cloud_upload(self, key: str, value: str, album_ids: dict[str, str],
+                            *, removals: dict | None = None) -> None:
         with self._conn:
             self._conn.executemany("UPDATE albums SET cloud_id = ? WHERE id = ?",
                                    [(cloud_id, album_id) for album_id, cloud_id in album_ids.items()])
-            self._conn.execute("INSERT INTO meta (key, value) VALUES (?, ?) "
-                               "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (f"cloud_sync:{key}", value))
+            state = {key: value}
+            if removals is not None:
+                state[RATING_REMOVALS] = json.dumps(removals, ensure_ascii=False)
+            self._conn.executemany("INSERT INTO meta (key, value) VALUES (?, ?) "
+                                   "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                                   [(f"cloud_sync:{name}", data) for name, data in state.items()])
         for album in self.albums:
             if album.id in album_ids:
                 album.cloud_id = album_ids[album.id]
@@ -474,8 +491,8 @@ class MusicStore:
     def artist_avatar_path(self, artist: Artist) -> str | None:
         """Картинка для показа вместо заглушки: фото ИЛИ аватар.
 
-        Если у исполнителя нет своего фото, аватаром назначается
-        обложка ОДНОГО из его альбомов: выбирается один раз (random)
+        Если у исполнителя нет своего фото и релизов из Яндекс Музыки,
+        аватаром может стать обложка одного из его альбомов. Она выбирается
         и запоминается в базе — новые альбомы и перезапуски её не
         меняют. Файл обложки мог исчезнуть (удалён с диска) — тогда
         выбирается заново. Нет ни фото, ни альбомов с обложками —
@@ -483,13 +500,16 @@ class MusicStore:
         """
         if artist.photo_path:
             return artist.photo_path
+        albums = self.artist_albums(artist.name)
+        if any(album.source_id.startswith("yandex:") for album in albums):
+            return None
         if artist.avatar_path is not None:
             resolved = self.resolve(artist.avatar_path)
             if resolved is not None and resolved.is_file():
                 return artist.avatar_path
             artist.avatar_path = None  # файл пропал — выберем другой
         covers: list[str] = []
-        for album in self.artist_albums(artist.name):
+        for album in albums:
             if not album.cover_path:
                 continue
             resolved = self.resolve(album.cover_path)
@@ -558,6 +578,23 @@ class MusicStore:
         # Фото могло быть заменено/убрано — прежний файл мог осиротеть
         self.prune_covers()
         return artist
+
+    def delete_artist(self, artist: Artist) -> None:
+        """Удалить исполнителя и связи с ним, сохранив альбомы и оценки."""
+        if not any(candidate is artist for candidate in self.artists):
+            return
+        name = artist.name
+        with self._conn:
+            self._conn.execute("DELETE FROM album_artists WHERE name = ?", (name,))
+            self._conn.execute("DELETE FROM track_artists WHERE name = ?", (name,))
+            self._conn.execute("DELETE FROM artists WHERE name = ?", (name,))
+
+        self.artists = [candidate for candidate in self.artists if candidate is not artist]
+        for album in self.albums:
+            album.artist_names[:] = [credit for credit in album.artist_names if credit != name]
+            for track in album.tracks:
+                track.artists[:] = [credit for credit in track.artists if credit.name != name]
+        self.prune_covers()
 
     def artist_albums(self, name: str) -> list[Album]:
         """Дискография исполнителя: альбомы, где он автор или соавтор.
@@ -668,7 +705,7 @@ class MusicStore:
 
     def rate_album(self, album: Album, rater_names: list[str],
                    values: list[list[float | None]], *, rater_ids: list[str | None] | None = None,
-                   preserve_other_raters: bool = False) -> AlbumRatings:
+                   preserve_other_raters: bool = False, track_removals: bool = False) -> AlbumRatings:
         """Сохранить оценки альбома из мастера оценивания.
 
         rater_names — участники по столбцам; values — матрица
@@ -696,11 +733,38 @@ class MusicStore:
                 ratings.rater_ids.append(rater_id)
                 for row, old_row in zip(ratings.values, previous.values):
                     row.append(old_row[i])
-        album.ratings = ratings
+        old_rating = album.ratings, album.rating, album.rated_at
+        state = self._rating_removal_state(album, ratings) if track_removals else None
         album.rating = ratings.album_average()
-        album.rated_at = ratings.rated_at
-        self._save()
+        album.ratings = ratings if album.rating is not None or not track_removals else None
+        album.rated_at = ratings.rated_at if album.rating is not None or not track_removals else None
+        try:
+            self._save(state)
+        except sqlite3.Error:
+            album.ratings, album.rating, album.rated_at = old_rating
+            raise
         return ratings
+
+    def _rating_removal_state(self, album: Album, new: AlbumRatings) -> dict[str, str]:
+        pending = self.rating_removals()
+        removed = pending.pop(album.id, [])
+        active_ids = set()
+        active_names = set()
+        for index, name in enumerate(new.rater_names):
+            if new.participant_average(index) is not None:
+                active_ids.add(new.rater_id(index))
+                active_names.add(name.casefold())
+        if album.ratings is not None:
+            for index, name in enumerate(album.ratings.rater_names):
+                if album.ratings.participant_average(index) is not None:
+                    entry = [name, album.ratings.rater_id(index)]
+                    if entry not in removed:
+                        removed.append(entry)
+        removed = [[name, user_id] for name, user_id in removed
+                   if (user_id not in active_ids if user_id else name.casefold() not in active_names)]
+        if removed:
+            pending[album.id] = removed
+        return {RATING_REMOVALS: json.dumps(pending, ensure_ascii=False)}
 
     def update_album(self, album: Album, draft: AlbumDraft) -> Album:
         """Редактирование альбома (кнопка «Редактировать»).

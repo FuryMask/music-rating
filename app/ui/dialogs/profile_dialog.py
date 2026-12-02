@@ -31,7 +31,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.models import _stable_color
 from app.services.cloud_library import CloudSession
 from app.store import STORE
 from app.theme import (
@@ -45,6 +44,7 @@ from app.ui.widgets.combo_box import DarkComboBox
 from app.ui.widgets.glass import line_icon
 from app.ui.widgets.hoverable import HoverButton
 from app.ui.widgets.toast import KIND_ERROR, KIND_SUCCESS, notify
+from app.ui.widgets.user_avatar import UserAvatar, prepare_user_avatar
 
 PROFILE_CARD_SIZE = (480, 420)
 
@@ -82,36 +82,6 @@ def _fmt_date(iso: str | None) -> str:
     )
 
 
-class UserAvatar(QLabel):
-    """Круглый аватар с первой буквой имени (как обложки-заглушки)."""
-
-    SIZE = 56
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setFixedSize(self.SIZE, self.SIZE)
-        self._letter = "?"
-        self._color = "#3a4347"
-
-    def set_user(self, username: str) -> None:
-        self._letter = (username[:1] or "?").upper()
-        self._color = _stable_color(username)
-        self.update()
-
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(self._color))
-        painter.drawEllipse(self.rect().adjusted(1, 1, -1, -1))
-        painter.setPen(QColor("#e8e8e8"))
-        font = self.font()
-        font.setPixelSize(22)
-        font.setBold(True)
-        painter.setFont(font)
-        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self._letter)
-
-
 class IconToolButton(HoverButton):
     """Кнопка закрытия или подтверждения в профиле."""
 
@@ -127,6 +97,7 @@ class ProfileOverlay(QWidget):
 
     logout_requested = Signal()
     display_name_requested = Signal(str)
+    avatar_requested = Signal(str)
     db_imported = Signal()      # база импортирована — обновить все экраны
 
     def __init__(self, parent: QWidget) -> None:
@@ -135,6 +106,7 @@ class ProfileOverlay(QWidget):
         self._bg: QPixmap | None = None
         self._account: CloudSession | None = None
         self._display_name = ""
+        self._avatar_data = ""
         self._animation: QParallelAnimationGroup | None = None
 
         self.card = QWidget(self)
@@ -248,6 +220,15 @@ class ProfileOverlay(QWidget):
         self.btn_save_display_name.clicked.connect(self._save_display_name)
         row.addWidget(self.btn_save_display_name)
         layout.addLayout(row)
+        avatar_row = QHBoxLayout()
+        self.account_avatar = UserAvatar(tab)
+        avatar_row.addWidget(self.account_avatar)
+        self.btn_avatar = HoverButton("Выбрать аватар", tab)
+        self.btn_avatar.setObjectName("ghostButton")
+        self.btn_avatar.clicked.connect(self._choose_avatar)
+        avatar_row.addWidget(self.btn_avatar)
+        avatar_row.addStretch(1)
+        layout.addLayout(avatar_row)
         layout.addStretch(1)
         self.btn_logout = HoverButton("Выйти из аккаунта", tab)
         self.btn_logout.setObjectName("ghostButton")
@@ -255,20 +236,37 @@ class ProfileOverlay(QWidget):
         layout.addWidget(self.btn_logout, 0, Qt.AlignmentFlag.AlignHCenter)
         return tab
 
+    def _choose_avatar(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Выберите аватар", "", "Изображения (*.jpg *.jpeg *.png *.webp *.bmp)",
+        )
+        if not path:
+            return
+        avatar = prepare_user_avatar(path)
+        if not avatar:
+            notify(self, "Не удалось открыть изображение аватара.", KIND_ERROR)
+            return
+        self._set_account_inputs_enabled(False)
+        self.avatar_requested.emit(avatar)
+
+    def avatar_finished(self, error: str) -> None:
+        self._set_account_inputs_enabled(True)
+        notify(self, error or "Аватар сохранён.", KIND_ERROR if error else KIND_SUCCESS)
+
+    def _set_account_inputs_enabled(self, enabled: bool) -> None:
+        for widget in (self.display_name_input, self.btn_save_display_name, self.btn_avatar, self.btn_logout):
+            widget.setEnabled(enabled)
+
     def _save_display_name(self) -> None:
         name = self.display_name_input.text().strip()
         if not name or not name.isprintable():
             notify(self, "Введите имя от 1 до 80 символов.", KIND_ERROR)
             return
-        self.display_name_input.setEnabled(False)
-        self.btn_save_display_name.setEnabled(False)
-        self.btn_logout.setEnabled(False)
+        self._set_account_inputs_enabled(False)
         self.display_name_requested.emit(name)
 
     def display_name_finished(self, error: str) -> None:
-        self.display_name_input.setEnabled(True)
-        self.btn_save_display_name.setEnabled(True)
-        self.btn_logout.setEnabled(True)
+        self._set_account_inputs_enabled(True)
         if error:
             notify(self, error, KIND_ERROR)
         else:
@@ -453,7 +451,8 @@ class ProfileOverlay(QWidget):
         if account is None:
             return
         display_name = self._display_name or account.email or "Аккаунт Supabase"
-        self.avatar.set_user(display_name)
+        self.avatar.set_user(display_name, self._avatar_data)
+        self.account_avatar.set_user(display_name, self._avatar_data)
         self.lbl_name.setTextFormat(Qt.TextFormat.PlainText)
         self.lbl_name.setText(display_name)
         self.lbl_email.setText(f"Электронная почта: {account.email}" if account.email else "Аккаунт Supabase")
@@ -504,21 +503,22 @@ class ProfileOverlay(QWidget):
             )
 
     # ================= Открытие / закрытие =================
-    def set_account(self, account: CloudSession, display_name: str) -> None:
+    def set_account(self, account: CloudSession, display_name: str, avatar: str = "") -> None:
         if self._account is None or self._account.user_id != account.user_id or not self.display_name_input.isModified():
             self.display_name_input.setText(display_name)
         self._account = account
         self._display_name = display_name
+        self._avatar_data = avatar
         self._refresh_profile()
 
-    def open(self, account: CloudSession, display_name: str) -> None:
+    def open(self, account: CloudSession, display_name: str, avatar: str = "") -> None:
         parent = self.parentWidget()
         # Снимок ДО показа оверлея — иначе в кадр попал бы он сам
         self._bg = _make_blurred(parent.grab())
         self.setGeometry(parent.rect())
 
         self.display_name_input.setModified(False)
-        self.set_account(account, display_name)
+        self.set_account(account, display_name, avatar)
         self._select_tab(TAB_HOME)
         self.show()
         self.raise_()

@@ -24,14 +24,20 @@ set local role authenticated;
 select set_config('request.jwt.claim.sub', 'aaaaaaaa-0000-0000-0000-000000000001', true);
 select public.music_rating_upload('[{"kind":"artist","item_id":"private","snapshot_hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","payload":{"name":"Private artist"}}]');
 insert into storage.objects (bucket_id, name) values ('music-rating-shared-artwork', repeat('a', 64));
-select public.music_rating_shared_upload('[{"kind":"album","item_id":"a","payload":{"title":"Album"}},
+-- Older or external senders may repeat a key in the same JSON batch.
+select public.music_rating_shared_upload('[{"kind":"album","item_id":"a","payload":{"title":"Old title"}},
+    {"kind":"album","item_id":"a","payload":{"title":"Album"}},
     {"kind":"rating","item_id":"a:aaaaaaaa-0000-0000-0000-000000000001","payload":{"album_id":"a","rater_key":"aaaaaaaa-0000-0000-0000-000000000001","name":"Georgy","scores":{"track":8}}}]');
 
 select set_config('request.jwt.claim.sub', 'bbbbbbbb-0000-0000-0000-000000000002', true);
 select public.music_rating_shared_upload('[{"kind":"rating","item_id":"a:bbbbbbbb-0000-0000-0000-000000000002","payload":{"album_id":"a","rater_key":"bbbbbbbb-0000-0000-0000-000000000002","name":"Volodya","scores":{"track":7}}}]');
 -- One operator can enter or update a rating on behalf of another member.
-select public.music_rating_shared_upload('[{"kind":"rating","item_id":"a:aaaaaaaa-0000-0000-0000-000000000001","payload":{"album_id":"a","rater_key":"aaaaaaaa-0000-0000-0000-000000000001","name":"Georgy","scores":{"track":9}}}]');
-select public.music_rating_shared_upload('[{"kind":"rating","item_id":"a:aaaaaaaa-0000-0000-0000-000000000001","payload":{"album_id":"a","rater_key":"aaaaaaaa-0000-0000-0000-000000000001","name":"Georgy","scores":{"track":9}}}]');
+select public.music_rating_shared_upload('[
+    {"kind":"rating","item_id":"a:aaaaaaaa-0000-0000-0000-000000000001","payload":{"album_id":"a","rater_key":"aaaaaaaa-0000-0000-0000-000000000001","name":"Georgy","scores":{"track":6}}},
+    {"kind":"rating","item_id":"a:aaaaaaaa-0000-0000-0000-000000000001","payload":{"album_id":"a","rater_key":"aaaaaaaa-0000-0000-0000-000000000001","name":"Georgy","scores":{"track":9}}}]');
+select public.music_rating_shared_upload('[
+    {"kind":"rating","item_id":"a:aaaaaaaa-0000-0000-0000-000000000001","payload":{"album_id":"a","rater_key":"aaaaaaaa-0000-0000-0000-000000000001","name":"Georgy","scores":{"track":6}}},
+    {"kind":"rating","item_id":"a:aaaaaaaa-0000-0000-0000-000000000001","payload":{"album_id":"a","rater_key":"aaaaaaaa-0000-0000-0000-000000000001","name":"Georgy","scores":{"track":9}}}]');
 
 do $$
 declare
@@ -41,6 +47,7 @@ begin
         or not (status->'members' @> '[{"id":"aaaaaaaa-0000-0000-0000-000000000001","name":"Georgy New"},
                                       {"id":"bbbbbbbb-0000-0000-0000-000000000002","name":"Volodya"}]')
         or jsonb_array_length(status->'shared') <> 3 or status->'personal' <> '[]'::jsonb
+        or not (status->'shared' @> '[{"kind":"album","payload":{"title":"Album"}}]')
         or not (status->'shared' @> '[{"kind":"rating","payload":{"name":"Georgy","scores":{"track":9}}}]')
         or not (status->'shared' @> '[{"kind":"rating","payload":{"name":"Volodya","scores":{"track":7}}}]')
         or not exists (select 1 from storage.objects where bucket_id = 'music-rating-shared-artwork') then

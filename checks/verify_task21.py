@@ -188,20 +188,27 @@ win._cloud_upload._set_members({OTHER_ID: "Второй", TESTER_ID: "Тесте
 # ============================================================
 print("== ФАЗА 6: регрессия мастера и страницы альбома ==")
 
-# Плитки участников соответствуют таблице облачных профилей.
 win.open_rate_album(album_b)
 ro = win._rate_overlay
 wait_overlay(ro)
-chips = list(ro.rater_buttons.keys())
-check("плитки соответствуют участникам Supabase",
-      set(chips) == {OTHER_ID, TESTER_ID})
-check("заглушек-участников нет",
-      not any(c in chips for c in ("Кирилл", "Володя", "Георгий")))
+guests = ("Кирилл", "Стёпа", "Илюха", "Ярик", "Бегемот")
+guest_keys = {name.casefold() for name in guests}
+check("плитки содержат облачных участников и пять гостей",
+      set(ro.rater_buttons) == {OTHER_ID, TESTER_ID} | guest_keys
+      and {ro.rater_buttons[key].text() for key in guest_keys} == set(guests))
+ro.set_cloud_members({})
+check("без списка из Supabase доступны гости и ранее оценивший участник",
+      set(ro.rater_buttons) == guest_keys | {"тестер"})
+kirill_id = "00000000-0000-0000-0000-000000000005"
+ro.set_cloud_members({OTHER_ID: "Второй", TESTER_ID: "Тестер", kirill_id: "КИРИЛЛ"})
+check("гость с совпадающим именем уступает место облачному профилю",
+      "кирилл" not in ro.rater_buttons and ro.rater_buttons[kirill_id].text() == "КИРИЛЛ")
+ro.set_cloud_members({OTHER_ID: "Второй", TESTER_ID: "Тестер"})
 
 # Валидатор и секретная 11 (регрессия Task 19)
 chips_widgets = [ro.rater_buttons[uid] for uid in (OTHER_ID, TESTER_ID)]
-chips_widgets[0].click()
-chips_widgets[1].click()
+chips_widgets[0].setChecked(True)
+chips_widgets[1].setChecked(True)
 ro.btn_next.click()  # шаг 2
 QTest.qWait(80)
 from PySide6.QtWidgets import QLineEdit as _LE
@@ -261,6 +268,21 @@ QTest.qWait(60)
 check("источник: ручной альбом — «Создано вручную», без лого",
       win.album_page.lbl_source.text() == "Создано вручную"
       and not win.album_page.source_icon.isVisible())
+check("для неоценённого альбома доступна кнопка «Оценить»",
+      win.album_page.btn_rate.isVisible() and win.album_page.btn_rate.text() == "Оценить")
+STORE.rate_album(manual, ["Кирилл"], [[8.0]])
+win.album_page.set_album(manual)
+check("для оценённого альбома доступна кнопка «Редактировать оценку»",
+      win.album_page.btn_rate.isVisible() and win.album_page.btn_rate.text() == "Редактировать оценку")
+win.album_page.btn_rate.click()
+check("ранее выбранный участник уже отмечен", ro.rater_buttons["кирилл"].isChecked())
+ro.rater_buttons["кирилл"].setChecked(False)
+ro.btn_next.click()
+check("можно сохранить удаление всех оценок", ro.btn_next.isEnabled())
+ro.btn_next.click()
+ro.btn_next.click()
+check("после удаления всех оценок альбом снова неоценённый",
+      manual.rating is None and manual.ratings is None and win.album_page.btn_rate.text() == "Оценить")
 
 # Перезапуск хранилища после всех операций — сессия и данные целы
 store3 = MusicStore()

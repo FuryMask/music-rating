@@ -25,3 +25,6 @@ __pycache__/
 *.exe
 *.spec
 !/packaging/MusicRating.spec
+
+[Rr][Ee][Aa][Dd][Mm][Ee]
+[Rr][Ee][Aa][Dd][Mm][Ee].*

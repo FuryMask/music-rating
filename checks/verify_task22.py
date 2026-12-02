@@ -195,7 +195,9 @@ STORE.rate_album(album, ["Основной", "Сосед"],
 win.open_album(album)
 QTest.qWait(60)
 
-check("блок «Оценить?» скрыт", not page.rate_side.isVisible())
+check("на месте кнопки «Оценить» доступно редактирование",
+      page.btn_rate.isVisible() and page.btn_rate.text() == "Редактировать оценку"
+      and not page.lbl_not_rated.isVisible())
 check("оценка альбома видна (7.5)",
       page.lbl_rating.isVisible() and page.lbl_rating.text() == "Оценка: 7.5")
 

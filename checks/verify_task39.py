@@ -195,6 +195,10 @@ QTest.qWait(50)
 win.open_album(album)
 check("страница переключилась сразу (без задержки)",
       win.pages.currentWidget() is win.album_page)
+track_widgets = [win.album_page.tracks_v.itemAt(i).widget()
+                 for i in range(win.album_page.tracks_v.count() - 1)]
+check("до первого кадра все строки треклиста прозрачны",
+      all(row.graphicsEffect() and row.graphicsEffect().opacity() == 0.0 for row in track_widgets))
 check("снимка нет: переключение без grab прежней страницы",
       not win.pages._snapshot.isVisible()
       and win.pages._snapshot._pix is None)
@@ -241,6 +245,7 @@ QTest.qWait(motion.PAGE_MS + 150)
 # ============================================================
 print("== ФАЗА 2: ховер, нажатие и волна ==")
 # ============================================================
+win.open_album(album)
 win._show_home()
 
 
@@ -254,7 +259,14 @@ def all_home_cards():
     return result
 
 
+initial_cards = all_home_cards()
+check("до первого кадра прозрачны все карточки главной",
+      bool(initial_cards) and all(card.graphicsEffect() and card.graphicsEffect().opacity() == 0.0
+                                  for card in initial_cards))
 QTest.qWait(60)
+check("последняя карточка ждёт своей очереди прозрачной",
+      initial_cards[-1].graphicsEffect() is not None
+      and initial_cards[-1].graphicsEffect().opacity() == 0.0)
 
 
 def _entrance_state():
