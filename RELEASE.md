@@ -38,10 +38,10 @@ $upload = Join-Path (Split-Path -Parent $source) 'music-rating-release'
 git clone https://github.com/FuryMask/music-rating.git $upload
 git -C $upload switch -c release-1.0.0
 git -C $upload rm -r -- .
-foreach ($item in @('app','packaging','checks','supabase','.gitignore','main.py','requirements.txt','README.md','RELEASE.md')) {
+foreach ($item in @('app','packaging','checks','supabase','.gitignore','main.py','requirements.txt','RELEASE.md')) {
     Copy-Item -LiteralPath (Join-Path $source $item) -Destination $upload -Recurse
 }
-git -C $upload add -- app packaging checks supabase .gitignore main.py requirements.txt README.md RELEASE.md
+git -C $upload add -- app packaging checks supabase .gitignore main.py requirements.txt RELEASE.md
 git -C $upload diff --cached --name-status
 git -C $upload commit -m 'Release Music Rating 1.0.0'
 git -C $upload push -u origin release-1.0.0
