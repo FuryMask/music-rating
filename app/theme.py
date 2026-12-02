@@ -148,6 +148,21 @@ QLabel {{
     border-color: {ACCENT_BORDER};
 }}
 #listenControl:disabled {{ background-color: {BG_CARD}; border-color: {BORDER_SOFT}; }}
+#listenLyricsButton {{
+    background-color: {BG_INPUT};
+    border: 1px solid {BORDER};
+    border-radius: 18px;
+}}
+#listenLyricsButton:hover, #listenLyricsButton:checked {{ border-color: {ACCENT_BORDER}; }}
+#trackLyricsPanel {{
+    background-color: {BG_CARD};
+    border: 1px solid {BORDER_SOFT};
+    border-radius: 16px;
+}}
+#trackLyricsScroll, #trackLyricsScroll QWidget {{ background: transparent; }}
+#trackLyricsPlain {{ color: {TEXT}; font-size: 15px; }}
+#trackLyricsNearby, #trackLyricsStatus {{ color: {TEXT_MUTED}; font-size: 14px; }}
+#trackLyricsCurrent {{ color: {TEXT}; font-size: 17px; font-weight: 700; }}
 #listenRatings, #listenRatings QWidget {{ background: transparent; }}
 #listenProgress {{
     min-height: 18px;
@@ -302,15 +317,6 @@ QLineEdit#searchInput:disabled {{
 #cloudUploadButton:hover {{
     background-color: {BG_HOVER};
     border-color: {FOCUS};
-}}
-
-/* Неактивная кнопка «Выгрузить» — серая, без ховер-реакций */
-#uploadAlbumButton:disabled {{
-    background-color: {BG_CARD};
-    border: 1px solid {BORDER_SOFT};
-    border-radius: 11px;
-    padding: 9px 18px;
-    color: #8090ae;
 }}
 
 /* ---------- Окно профиля: вход / регистрация / вкладки ---------- */
@@ -836,8 +842,8 @@ QListView#completionList::item {{ padding: 6px 12px; }}
     background-color: #cf5050;
 }}
 
-/* Кнопка «Удалить» в шапке страницы альбома */
-#deleteAlbumButton {{
+/* Кнопка «Удалить» в шапке альбома и исполнителя */
+#deleteAlbumButton, #deleteArtistButton {{
     background-color: transparent;
     border: 1px solid #4a2e2e;
     border-radius: 11px;
@@ -845,7 +851,7 @@ QListView#completionList::item {{ padding: 6px 12px; }}
     color: {RATING_RED};
 }}
 
-#deleteAlbumButton:hover {{
+#deleteAlbumButton:hover, #deleteArtistButton:hover {{
     border-color: {RATING_RED};
     background-color: #2a1c1c;
 }}

@@ -11,7 +11,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QCursor, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QGraphicsEffect, QHBoxLayout, QLabel, QLineEdit, QSlider, QVBoxLayout, QWidget,
+    QApplication, QFileDialog, QGraphicsEffect, QHBoxLayout, QLabel, QLineEdit, QSlider, QVBoxLayout, QWidget,
 )
 
 from app.services.desktop_autoplay import try_start_desktop_track
@@ -19,6 +19,7 @@ from app.services.desktop_launch import (
     keep_launch_in_background, last_input_tick, lock_foreground_for_launch, unlock_foreground_after_launch,
 )
 from app.services.desktop_playback import DesktopPlaybackError
+from app.services.lyrics import LyricsClient, LyricsQuery, TrackLyrics
 from app.services.spotify import SpotifyError, resolve_album_id as resolve_spotify_album_id
 from app.services.spotify_playback import (
     SPOTIFY_PACKAGE, SpotifyDesktopSession, launch_spotify_desktop,
@@ -38,6 +39,7 @@ from app.ui.widgets.glass import line_icon
 from app.ui.widgets.hoverable import HoverButton
 from app.ui.widgets.motion import SmoothScrollArea, reduced_motion
 from app.ui.widgets.player_status import PlayerStatus
+from app.ui.widgets.track_lyrics import TrackLyricsPanel
 
 SHOW_RATINGS_MS = 7000
 PAUSE_MS = 3000
@@ -45,6 +47,9 @@ START_TIMEOUT = 8
 AUTOPLAY_GRACE = 0.9
 TRACK_CHANGE_GRACE = 0.8
 COVER_SIZE = 200
+LYRICS_WIDTH = 410
+LYRICS_GAP = 20
+LYRICS_REVEAL_MS = 300
 TIMELINE_WIDTH = 320
 REVEAL_MS = 550
 IDLE_SECONDS = 5
@@ -201,6 +206,12 @@ class ListenAndRatePage(QWidget):
         self._rating_invalid = False
         self._ratings_requested = False
         self._rating_progress = 0.0
+        self._cover_hovered = False
+        self._lyrics_open = False
+        self._lyrics_progress = 0.0
+        self._lyrics_query: LyricsQuery | None = None
+        self._lyrics_client = LyricsClient(self)
+        self._lyrics_client.finished.connect(self._lyrics_loaded)
         self._idle = False
         self._idle_opacity = 1.0
         self._cursor = QPoint()
@@ -311,16 +322,33 @@ class ListenAndRatePage(QWidget):
         self._text_animation = self._animation(REVEAL_MS, self._text_reveal.set_progress)
         root.addWidget(metadata)
 
-        cover_slot = QWidget(self)
-        cover_slot.setFixedSize(COVER_SIZE, COVER_SIZE)
-        self.cover = CoverView(cover_slot, radius=20)
+        self._cover_row = QWidget(self)
+        self._cover_row.setFixedHeight(COVER_SIZE)
+        self.cover = CoverView(self._cover_row, radius=20)
         self.cover.setGeometry(0, 0, COVER_SIZE, COVER_SIZE)
         self._cover_fade = _PlayerReveal(self.cover)
         self.cover.setGraphicsEffect(self._cover_fade)
-        root.addWidget(cover_slot, alignment=Qt.AlignmentFlag.AlignHCenter)
+        root.addWidget(self._cover_row)
         root.addStretch()
 
-        self._rating_panel = QWidget(cover_slot)
+        self.lyrics_button = HoverButton(parent=self.cover, outline_radius=18)
+        self.lyrics_button.setObjectName("listenLyricsButton")
+        self.lyrics_button.setFixedSize(36, 36)
+        self.lyrics_button.move(COVER_SIZE - 48, COVER_SIZE - 48)
+        self.lyrics_button.setIcon(line_icon("lyrics"))
+        self.lyrics_button.setIconSize(QSize(18, 18))
+        self.lyrics_button.setCheckable(True)
+        self.lyrics_button.clicked.connect(self._set_lyrics_open)
+        self.lyrics_button.setToolTip("Показать текст трека")
+        self.lyrics_button.setAccessibleName(self.lyrics_button.toolTip())
+        self.lyrics_button.hide()
+        self.lyrics_panel = TrackLyricsPanel(self._cover_row)
+        self.lyrics_panel.import_requested.connect(self._import_lyrics)
+        self._lyrics_reveal = _PlayerReveal(self.lyrics_panel)
+        self.lyrics_panel.setGraphicsEffect(self._lyrics_reveal)
+        self._lyrics_animation = self._animation(LYRICS_REVEAL_MS, self._apply_lyrics_progress)
+
+        self._rating_panel = QWidget(self._cover_row)
         self._rating_panel.setGeometry(self.cover.geometry())
         panel_layout = QVBoxLayout(self._rating_panel)
         panel_layout.setContentsMargins(0, 0, 0, 0)
@@ -348,6 +376,7 @@ class ListenAndRatePage(QWidget):
         self._rating_reveal.set_progress(0.0)
         self._ratings_animation = self._animation(REVEAL_MS, self._apply_rating_progress)
         self._rating_panel.hide()
+        self._cover_row.installEventFilter(self)
 
         root.addWidget(self._make_timeline(), alignment=Qt.AlignmentFlag.AlignHCenter)
 
@@ -407,6 +436,7 @@ class ListenAndRatePage(QWidget):
         self._idle = False
         self._apply_idle_opacity(1.0)
         self._finish_idle_fade()
+        self._layout_cover_row()
         self._sync_fullscreen_button()
         self._cursor = QCursor.pos()
         self._last_activity = monotonic()
@@ -416,13 +446,20 @@ class ListenAndRatePage(QWidget):
     def hideEvent(self, event) -> None:
         self._cursor_timer.stop()
         self._idle_animation.stop()
+        self._cover_hovered = False
+        self.lyrics_button.hide()
         self.unsetCursor()
         QApplication.instance().removeEventFilter(self)
         super().hideEvent(event)
 
     def eventFilter(self, obj, event) -> bool:
         kind = event.type()
-        if kind == QEvent.Type.WindowStateChange and obj is self.window():
+        if obj is self._cover_row and kind == QEvent.Type.Resize:
+            self._layout_cover_row()
+        elif obj is self.cover and kind in (QEvent.Type.Enter, QEvent.Type.Leave, QEvent.Type.Hide):
+            self._cover_hovered = kind == QEvent.Type.Enter
+            self._sync_lyrics_button()
+        elif kind == QEvent.Type.WindowStateChange and obj is self.window():
             self._sync_fullscreen_button()
         elif kind in (QEvent.Type.MouseButtonPress, QEvent.Type.Wheel, QEvent.Type.KeyPress):
             if isinstance(obj, QWidget) and (
@@ -454,6 +491,7 @@ class ListenAndRatePage(QWidget):
 
     def _set_idle(self, idle: bool) -> None:
         self._idle = idle
+        self._sync_lyrics_button()
         self._idle_animation.stop()
         target = 0.0 if idle else 1.0
         if not idle:
@@ -537,6 +575,98 @@ class ListenAndRatePage(QWidget):
         self.wave_status.setText(error)
         self.wave_status.setVisible(bool(error))
 
+    def _layout_cover_row(self) -> None:
+        width = self._cover_row.width()
+        panel_width = max(0, min(LYRICS_WIDTH, width - COVER_SIZE - LYRICS_GAP))
+        closed_x = (width - COVER_SIZE) / 2
+        cover_x = round(closed_x - (panel_width + LYRICS_GAP) * self._lyrics_progress / 2)
+        cover_rect = QRect(max(0, cover_x), 0, COVER_SIZE, COVER_SIZE)
+        if cover_rect != self.cover.geometry():
+            self.cover.setGeometry(cover_rect)
+            if not self.cover.rect().contains(self.cover.mapFromGlobal(QCursor.pos())):
+                self._cover_hovered = False
+        self._rating_panel.setGeometry(cover_rect)
+        self.lyrics_panel.setGeometry(cover_rect.right() + 1 + LYRICS_GAP, 0, panel_width, COVER_SIZE)
+        self.lyrics_panel.setVisible(panel_width > 0 and (self._lyrics_open or self._lyrics_progress > 0))
+        self._sync_lyrics_button()
+
+    def _sync_lyrics_button(self) -> None:
+        self.lyrics_button.setVisible(
+            self._cover_hovered and self.cover.isVisible() and not self._idle
+            and not self._ratings_requested and self.lyrics_panel.width() >= 120
+        )
+
+    def _apply_lyrics_progress(self, progress: float) -> None:
+        self._lyrics_progress = progress
+        self._lyrics_reveal.set_opacity(progress)
+        self._layout_cover_row()
+
+    def _set_lyrics_open(self, opened: bool, *, animate: bool = True) -> None:
+        self._lyrics_open = opened
+        self.lyrics_button.setChecked(opened)
+        description = "Скрыть текст трека" if opened else "Показать текст трека"
+        self.lyrics_button.setToolTip(description)
+        self.lyrics_button.setAccessibleName(description)
+        if opened:
+            self._refresh_lyrics()
+        else:
+            self._lyrics_query = None
+            self._lyrics_client.cancel()
+        self._lyrics_animation.stop()
+        target = float(opened)
+        if not animate or reduced_motion() or target == self._lyrics_progress:
+            self._apply_lyrics_progress(target)
+            return
+        self._apply_lyrics_progress(self._lyrics_progress)
+        self._lyrics_animation.setStartValue(self._lyrics_progress)
+        self._lyrics_animation.setEndValue(target)
+        self._lyrics_animation.start()
+
+    def _refresh_lyrics(self) -> None:
+        if not self._lyrics_open or self._index < 0:
+            return
+        track = self._album.tracks[self._index]
+        catalog = self._queue[self._index] if self._queue else None
+        draft_artists = tuple(artist.name for artist in track.artists) or tuple(self._album.artist_names)
+        query = LyricsQuery(
+            catalog.title if catalog else track.title,
+            (catalog.artists if catalog else ()) or draft_artists,
+            self._autoplay_album,
+            (catalog.duration_ms if catalog else 0) or self._duration_ms,
+        )
+        if query != self._lyrics_query:
+            self._lyrics_query = query
+            self.lyrics_panel.show_status("Загружаем текст…", allow_import=False)
+            self._lyrics_client.load(query)
+
+    def _lyrics_loaded(self, lyrics: TrackLyrics | None, message: str) -> None:
+        if self._lyrics_open:
+            if lyrics is not None:
+                self.lyrics_panel.set_lyrics(lyrics, self._position_ms)
+            else:
+                self.lyrics_panel.show_status(message)
+
+    def _import_lyrics(self) -> None:
+        query = self._lyrics_query
+        if query is None:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Выберите текст трека", "",
+                                              "Тексты песен (*.lrc *.txt)")
+        if not path:
+            return
+        try:
+            lyrics = self._lyrics_client.import_file(query, path)
+        except ValueError as error:
+            if query == self._lyrics_query:
+                self.lyrics_panel.show_status(str(error))
+        except OSError:
+            if query == self._lyrics_query:
+                self.lyrics_panel.show_status("Не удалось открыть или сохранить файл с текстом.")
+        else:
+            if query == self._lyrics_query:
+                self._lyrics_client.cancel()
+                self._lyrics_loaded(lyrics, "")
+
     def _layout_ratings(self) -> None:
         self.rating_area.setMaximumHeight(self.rating_layout.sizeHint().height())
 
@@ -549,6 +679,7 @@ class ListenAndRatePage(QWidget):
         opacity = 1 - self._rating_progress * self._idle_opacity
         self._cover_fade.set_opacity(opacity)
         self.cover.setVisible(opacity > 0)
+        self._sync_lyrics_button()
 
     def _set_ratings_visible(self, visible: bool) -> None:
         if visible == self._ratings_requested:
@@ -558,6 +689,7 @@ class ListenAndRatePage(QWidget):
         if visible:
             self._record_activity()
         self._rating_panel.setVisible(visible)
+        self._sync_lyrics_button()
         if visible:
             self.rating_area.setEnabled(True)
             self._layout_ratings()
@@ -571,7 +703,12 @@ class ListenAndRatePage(QWidget):
 
     def _update_timeline(self, position: int, duration: int) -> None:
         position = max(0, min(position, duration) if duration > 0 else position)
+        duration_changed = duration != self._duration_ms
         self._duration_ms, self._position_ms = duration, position
+        if self._lyrics_open:
+            if duration_changed:
+                self._refresh_lyrics()
+            self.lyrics_panel.set_position(position)
         if not self.progress.isSliderDown():
             pending = self._queued_seek if self._seek_target is None else self._seek_target
             shown = position if pending is None else pending
@@ -770,6 +907,7 @@ class ListenAndRatePage(QWidget):
         if animate_text:
             self._text_animation.start()
         self._update_timeline(0, self._queue[index].duration_ms if self._queue else 0)
+        self._refresh_lyrics()
         self._matched = False
         self._playing = False
         self.previous_button.setEnabled(bool(self._queue) and index > 0)
@@ -1168,6 +1306,7 @@ class ListenAndRatePage(QWidget):
         self._waves.set_playing(False)
         self._poll.stop()
         self._text_animation.stop()
+        self._set_lyrics_open(False, animate=False)
         self._set_ratings_visible(False)
         self._ratings_animation.stop()
         self._apply_rating_progress(0.0)

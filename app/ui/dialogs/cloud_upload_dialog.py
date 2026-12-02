@@ -13,11 +13,15 @@ from PySide6.QtWidgets import (
 
 from app.services.cloud_library import CloudError, CloudLibrary, CloudSession, snapshot_library
 from app.services.network_feedback import with_vpn_hint
-from app.services.shared_library import BASELINE, baseline, comparison_items, download_plan, member_names, upload_plan
+from app.services.shared_library import (
+    BASELINE, baseline, comparison_items, download_plan, member_avatars, member_names,
+    unconfirmed_removals, upload_plan,
+)
 from app.services.windows_credentials import protect_secret, unprotect_secret
 from app.store import STORE
 from app.theme import BG_MAIN, themed_color
 from app.ui.dialogs.exit_confirm_dialog import _make_blurred
+from app.ui.widgets.glass import line_icon
 from app.ui.widgets.hoverable import HoverButton
 from app.ui.widgets.motion import fade_in
 
@@ -33,6 +37,7 @@ class CloudUploadDialog(QDialog):
     members_changed = Signal(object)
     session_changed = Signal(object)
     display_name_finished = Signal(str)
+    avatar_finished = Signal(str)
     sign_in_required = Signal()
 
     def __init__(self, parent: QWidget) -> None:
@@ -45,6 +50,7 @@ class CloudUploadDialog(QDialog):
         self._settings = QSettings(QSettings.defaultFormat(), QSettings.Scope.UserScope,
                                    "Music Rating", "Music Rating")
         self._members: dict[str, str] = {}
+        self._member_avatars: dict[str, str] = {}
         self._polling = False
         self._deferred_operation = None
         self._continuation = None
@@ -81,6 +87,7 @@ class CloudUploadDialog(QDialog):
         self.verify_email = self._make_verify_email()
         self.preview = self._make_preview()
         self.fetch_page = self._make_fetch_page()
+        self.upload_success = self._make_upload_success()
         self.status = QLabel(self.card)
         self.status.setObjectName("warningBody")
         self.status.setWordWrap(True)
@@ -121,7 +128,12 @@ class CloudUploadDialog(QDialog):
         form = QFormLayout()
         self.email = QLineEdit(page)
         self.password = QLineEdit(page)
-        self.password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.password_visibility = self.password.addAction(
+            line_icon("eye"), QLineEdit.ActionPosition.TrailingPosition,
+        )
+        self.password_visibility.setCheckable(True)
+        self.password_visibility.toggled.connect(self._set_password_visible)
+        self._set_password_visible(False)
         form.addRow("Электронная почта", self.email)
         form.addRow("Пароль", self.password)
         layout.addLayout(form)
@@ -132,6 +144,22 @@ class CloudUploadDialog(QDialog):
         self._button("Создать аккаунт", lambda: self._authenticate(register=True), row)
         self._button("Войти", lambda: self._authenticate(register=False), row, primary=True)
         layout.addLayout(row)
+        self.pages.addWidget(page)
+        return page
+
+    def _set_password_visible(self, visible: bool) -> None:
+        self.password.setEchoMode(QLineEdit.EchoMode.Normal if visible else QLineEdit.EchoMode.Password)
+        self.password_visibility.setIcon(line_icon("eye-off" if visible else "eye"))
+        label = "Скрыть пароль" if visible else "Показать пароль"
+        self.password_visibility.setText(label)
+        self.password_visibility.setToolTip(label)
+
+    def _make_upload_success(self) -> QWidget:
+        page = QWidget()
+        row = QHBoxLayout(page)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addStretch(1)
+        self.upload_ok_button = self._button("Ок", self.accept, row, primary=True)
         self.pages.addWidget(page)
         return page
 
@@ -219,13 +247,15 @@ class CloudUploadDialog(QDialog):
         self.no_button.setFocus()
 
     def _show_page(self, page: QWidget) -> None:
-        for child in (self.confirm, self.preview, self.sign_in, self.verify_email, self.fetch_page):
+        for child in (self.confirm, self.preview, self.sign_in, self.verify_email,
+                      self.fetch_page, self.upload_success):
             policy = QSizePolicy.Policy.Preferred if child is page else QSizePolicy.Policy.Ignored
             child.setSizePolicy(QSizePolicy.Policy.Preferred, policy)
         self.pages.setCurrentWidget(page)
         self.card.updateGeometry()
 
     def _show_sign_in(self) -> None:
+        self.password_visibility.setChecked(False)
         self.email_code.clear()
         self._set_status("")
         self._show_page(self.sign_in)
@@ -248,11 +278,11 @@ class CloudUploadDialog(QDialog):
         if self.isVisible():
             self._fit_parent()
 
-    def open(self) -> None:
+    def open(self, *, blur_background: bool = True) -> None:
         if self.isVisible():
             return
         self._auth_only = False
-        self._background = _make_blurred(self.parentWidget().grab())
+        self._background = _make_blurred(self.parentWidget().grab()) if blur_background else None
         self._fit_parent()
         super().open()
 
@@ -293,11 +323,11 @@ class CloudUploadDialog(QDialog):
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
         painter = QPainter(self)
-        if self._background is not None:
-            painter.drawPixmap(self.rect(), self._background)
-        else:
+        if self._background is None:
             painter.fillRect(self.rect(), themed_color(BG_MAIN))
-        painter.fillRect(self.rect(), QColor(0, 0, 0, 70))
+        else:
+            painter.drawPixmap(self.rect(), self._background)
+            painter.fillRect(self.rect(), QColor(0, 0, 0, 70))
 
     def reject(self) -> None:
         if self._continuation is None:
@@ -354,19 +384,18 @@ class CloudUploadDialog(QDialog):
             self._show_sign_in()
             return
         previous = baseline(STORE)
+        removals = STORE.rating_removals()
 
         def prepare():
             if self._session is None:
-                return snapshot_library(STORE), None, None, {}
+                return snapshot_library(STORE), {}, None, {}
             session = self._active_session()
             status = self._cloud.shared_status(session, download=True)
-            pending, acknowledged, album_ids, sent_hashes = upload_plan(STORE, status, previous)
+            pending, acknowledged, album_ids, sent_hashes = upload_plan(STORE, status, previous, removals=removals)
             if upload:
                 self._cloud.shared_upload(session, pending)
                 acknowledged.update(sent_hashes)
-            mapped = {album_id: cloud_id for album_id, cloud_id in album_ids.items()
-                      if f"album:{cloud_id}" in acknowledged}
-            return pending, {**previous, **acknowledged}, status, mapped
+            return pending, acknowledged, status, album_ids
 
         status = "Загружаем данные в Supabase…" if upload else "Готовим список данных…"
         self._run(status, prepare, self._prepared)
@@ -374,19 +403,25 @@ class CloudUploadDialog(QDialog):
     def _prepared(self, result) -> None:
         items, acknowledged, status, album_ids = result
         if status is not None:
-            self._set_members(member_names(status))
-        if acknowledged is not None:
+            members = member_names(status)
+            self._set_members(members, member_avatars(status))
             try:
-                STORE.record_cloud_upload(BASELINE, json.dumps(acknowledged), album_ids)
+                pending_removals = unconfirmed_removals(STORE.rating_removals(), album_ids, members, acknowledged)
+                receipts = {**baseline(STORE), **acknowledged}
+                mapped = {album_id: cloud_id for album_id, cloud_id in album_ids.items()
+                          if f"album:{cloud_id}" in receipts}
+                STORE.record_cloud_upload(BASELINE, json.dumps(receipts), mapped, removals=pending_removals)
             except sqlite3.Error:
                 self._set_status("Не удалось сохранить состояние облачной загрузки в локальной базе.")
                 return
-        if not self._carry_out_upload:
-            self._show_preview(items, status is not None)
+        if self._carry_out_upload and items:
+            self.confirm_title.setText("Данные успешно загружены")
+            self._show_page(self.upload_success)
+            self._set_status(f"Обновлено записей в облаке: {len(items)}.")
+            self.upload_ok_button.setFocus()
         else:
-            self._show_preview([], status is not None)
-            if items:
-                self._set_status(f"Данные загружены. Записей в облаке обновлено: {len(items)}.")
+            self._show_preview(items, status is not None)
+        if self._carry_out_upload:
             self.poll()
 
     def _fill_tree(self, tree: QTreeWidget, items) -> None:
@@ -520,10 +555,15 @@ class CloudUploadDialog(QDialog):
             self._session_refreshed.emit(renewed)
         return renewed
 
-    def _set_members(self, members: dict[str, str]) -> None:
-        if members != self._members:
+    def _set_members(self, members: dict[str, str], avatars: dict[str, str] | None = None) -> None:
+        avatars = avatars or {}
+        if members != self._members or avatars != self._member_avatars:
             self._members = members
+            self._member_avatars = avatars
             self.members_changed.emit(members)
+
+    def avatars(self) -> dict[str, str]:
+        return dict(self._member_avatars)
 
     def members(self) -> dict[str, str]:
         return dict(self._members)
@@ -547,6 +587,23 @@ class CloudUploadDialog(QDialog):
         self._run("Сохраняем имя…", lambda: self._cloud.update_display_name(self._active_session(), display_name),
                   saved, on_error=self.display_name_finished.emit)
 
+    def update_avatar(self, image: str) -> None:
+        if self._continuation is not None or self._deferred_operation is not None:
+            self.avatar_finished.emit("Дождитесь окончания текущей операции и повторите попытку.")
+            return
+
+        def save() -> str:
+            session = self._active_session()
+            self._cloud.save_profile_avatar(session, image)
+            return session.user_id
+
+        def saved(user_id: str) -> None:
+            if self._session is not None and self._session.user_id == user_id:
+                self._set_members(self._members, {**self._member_avatars, user_id: image})
+            self.avatar_finished.emit("")
+
+        self._run("Сохраняем аватар…", save, saved, on_error=self.avatar_finished.emit)
+
     def catalog_session(self) -> CloudSession | None:
         return self._session
 
@@ -563,12 +620,25 @@ class CloudUploadDialog(QDialog):
 
         def check() -> None:
             try:
-                status = self._cloud.shared_status(self._active_session())
-                members = member_names(status)
+                session = self._active_session()
+                try:
+                    status = self._cloud.shared_status(session)
+                except CloudError as error:
+                    if error.code != "PT403":
+                        raise
+                    try:
+                        avatar = self._cloud.profile_avatar(session)
+                    except CloudError as avatar_error:
+                        if avatar_error.expired:
+                            raise
+                        avatar = self._member_avatars.get(session.user_id, "")
+                    directory = {}, {session.user_id: avatar} if avatar else {}
+                else:
+                    directory = member_names(status), member_avatars(status)
             except CloudError as error:
                 self._poll_finished.emit(None, error)
             else:
-                self._poll_finished.emit(members, None)
+                self._poll_finished.emit(directory, None)
 
         QThreadPool.globalInstance().start(check)
 
@@ -584,7 +654,7 @@ class CloudUploadDialog(QDialog):
             if self.isVisible() and self._action == "connect" and self._continuation is None:
                 self._set_status(str(error))
         else:
-            self._set_members(result)
+            self._set_members(*result)
         operation, self._deferred_operation = self._deferred_operation, None
         if operation is not None:
             if self._continuation is None:
@@ -599,7 +669,7 @@ class CloudUploadDialog(QDialog):
             self.open_sign_in()
             self._compare_after_sign_in = True
             return
-        self.open()
+        self.open(blur_background=False)
         self._start_comparison()
 
     def _show_comparison(self, title: str, *, close: bool = False, retry: bool = False,
@@ -617,11 +687,12 @@ class CloudUploadDialog(QDialog):
         self._differences = []
         self._show_comparison("Сравнивание...")
         previous = baseline(STORE)
+        removals = STORE.rating_removals()
 
         def prepare():
             status = self._cloud.shared_status(self._active_session(), download=True)
             members = member_names(status)
-            return comparison_items(STORE, status, members, previous), members
+            return comparison_items(STORE, status, members, previous, removals=removals), members, member_avatars(status)
 
         self._run("", prepare, self._compared, on_error=self._comparison_failed)
 
@@ -633,8 +704,8 @@ class CloudUploadDialog(QDialog):
             self._start_comparison()
 
     def _compared(self, result) -> None:
-        self._differences, members = result
-        self._set_members(members)
+        self._differences, members, avatars = result
+        self._set_members(members, avatars)
         if self._differences:
             self._show_comparison("Базы не совпадают", different=True)
             self.fetch_preview_button.setFocus()
@@ -655,12 +726,13 @@ class CloudUploadDialog(QDialog):
             return
         self._show_comparison("Загрузка библиотеки из облака")
         previous = baseline(STORE)
+        removals = STORE.rating_removals()
 
         def prepare():
             session = self._active_session()
             status = self._cloud.shared_status(session, download=True)
-            plan = download_plan(self._cloud, session, STORE, status, previous)
-            return member_names(status), plan
+            plan = download_plan(self._cloud, session, STORE, status, previous, removals=removals)
+            return (member_names(status), member_avatars(status)), plan
 
         self._run("Скачиваем библиотеку и изображения…", prepare, self._downloaded,
                   on_error=self._download_failed)
@@ -670,14 +742,14 @@ class CloudUploadDialog(QDialog):
         self._set_status(message)
 
     def _downloaded(self, result) -> None:
-        members, (albums, artists, receipts, skipped) = result
+        directory, (albums, artists, receipts, skipped) = result
         try:
             STORE.apply_cloud_library(albums, artists, {BASELINE: json.dumps(receipts)})
         except sqlite3.Error:
             self._download_failed("Не удалось записать библиотеку в локальную базу. Повторите загрузку.")
             return
         self.accept()
-        self._set_members(members)
+        self._set_members(*directory)
         self.library_downloaded.emit(skipped)
         self.poll()
 

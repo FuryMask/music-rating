@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import Thread
 from unittest.mock import patch
 
+from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -19,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 
 from app.services import genius, music_catalog, spotify
 from app.models import AlbumDraft, TrackDraft
-from app.services.cloud_library import CloudLibrary, CloudSession
+from app.services.cloud_library import PROFILE_AVATARS, SET_PROFILE_AVATAR, CloudLibrary, CloudSession
 from app.store import MusicStore, STORE
 from app.ui.dialogs.create_choice_dialog import CreateChoiceOverlay
 from app.ui.main_window import MainWindow
@@ -44,8 +45,18 @@ class CatalogHandler(BaseHTTPRequestHandler):
         self.server.profile_request = self.path, self.headers.get("Authorization"), request
         self._reply(200, {"id": USER_ID, "user_metadata": request["data"]})
 
+    def do_GET(self) -> None:
+        if self.path == f"{PROFILE_AVATARS}?select=avatar&user_id=eq.{USER_ID}":
+            self._reply(200, [{"avatar": self.server.avatar}] if hasattr(self.server, "avatar") else [])
+        else:
+            self._reply(404, {})
+
     def do_POST(self) -> None:
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == SET_PROFILE_AVATAR:
+            self.server.avatar = data["p_avatar"]
+            self._reply(200, {})
+            return
         if self.path.startswith("/rest/v1/rpc/"):
             self._reply(403, {"code": "PT403"})
             return
@@ -157,14 +168,34 @@ class MusicCatalogTest(unittest.TestCase):
                     self.assertEqual(saved.albums[0].ratings.rater_names, ["Новое имя"])
                 finally:
                     saved._conn.close()
+                avatar_file = Path(os.environ["MUSICRATING_DATA_DIR"]) / "avatar.png"
+                image = QImage(180, 90, QImage.Format.Format_RGB32)
+                image.fill(QColor("#c04040"))
+                self.assertTrue(image.save(str(avatar_file)))
+                with patch("app.ui.dialogs.profile_dialog.QFileDialog.getOpenFileName", return_value=(str(avatar_file), "")):
+                    profile.btn_avatar.click()
+                for _ in range(150):
+                    if cloud.avatars() and profile.btn_avatar.isEnabled():
+                        break
+                    QTest.qWait(20)
+                self.assertEqual(cloud.avatars(), {USER_ID: server.avatar})
+                self.assertGreater(profile.account_avatar.pixmap().toImage().pixelColor(28, 28).red(), 155)
                 profile.close_overlay()
                 window.open_rate_album(album)
                 wizard = window._rate_overlay
-                self.assertEqual(list(wizard.rater_buttons), [USER_ID])
-                self.assertEqual(wizard.rater_buttons[USER_ID].text(), "Новое имя")
-                wizard.rater_buttons[USER_ID].click()
+                chip = wizard.rater_buttons[USER_ID]
+                self.assertEqual(chip.text(), "Новое имя")
+                self.assertTrue(chip.isChecked())
+                icon = chip.icon().pixmap(24, 24).toImage()
+                self.assertEqual(icon.pixelColor(0, 0).alpha(), 0)
+                self.assertGreater(icon.pixelColor(12, 12).red(), 155)
                 wizard.go_to_step(1)
                 self.assertEqual(wizard._values, [[8.5]])
+                for _ in range(150):
+                    if not cloud._polling:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(cloud._polling)
             finally:
                 server.shutdown()
                 thread.join()

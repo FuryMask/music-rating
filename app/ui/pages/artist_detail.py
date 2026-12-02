@@ -19,7 +19,7 @@ album_opened ловит главное окно). Страница живёт в
 прокручивается по вертикали — дискография может не влезать.
 """
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -34,7 +34,7 @@ from app.ui.pages.album_detail import BackButton
 from app.ui.widgets import art_cache
 from app.ui.widgets.album_card import AlbumCard
 from app.ui.widgets.cover_view import CoverView
-from app.ui.widgets.drop_animation import run_drop_in
+from app.ui.widgets.drop_animation import queue_drop_in
 from app.ui.widgets.flow_layout import FlowLayout
 from app.ui.widgets.hoverable import HoverButton
 from app.ui.widgets.motion import SmoothScrollArea
@@ -51,6 +51,7 @@ class ArtistDetailPage(SmoothScrollArea):
     back_clicked = Signal()
     album_opened = Signal(object)  # Album — клик по карточке дискографии
     edit_requested = Signal(object)  # Artist — кнопка «Редактировать»
+    delete_requested = Signal(object)  # Artist — кнопка «Удалить»
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -68,7 +69,7 @@ class ArtistDetailPage(SmoothScrollArea):
         root.setContentsMargins(36, 28, 36, 24)
         root.setSpacing(24)
 
-        # --- Кнопка «назад» слева, «Редактировать» справа ---
+        # --- Кнопка «Назад» слева, «Редактировать» и «Удалить» справа ---
         self.btn_back = BackButton(container)
         self.btn_back.clicked.connect(self.back_clicked.emit)
         self.btn_edit = HoverButton("Редактировать", container)
@@ -77,10 +78,16 @@ class ArtistDetailPage(SmoothScrollArea):
         self.btn_edit.clicked.connect(
             lambda: self.edit_requested.emit(self._artist)
         )
+        self.btn_delete = HoverButton("Удалить", container)
+        self.btn_delete.setObjectName("deleteArtistButton")
+        self.btn_delete.setToolTip("Удалить исполнителя из локальной библиотеки")
+        self.btn_delete.clicked.connect(lambda: self.delete_requested.emit(self._artist))
         back_row = QHBoxLayout()
+        back_row.setSpacing(10)
         back_row.addWidget(self.btn_back)
         back_row.addStretch(1)
         back_row.addWidget(self.btn_edit)
+        back_row.addWidget(self.btn_delete)
         root.addLayout(back_row)
 
         # --- Фото + имя + жанр (как на странице альбома) ---
@@ -159,21 +166,18 @@ class ArtistDetailPage(SmoothScrollArea):
         self.lbl_genre.setText(STORE.artist_main_genre(artist.name) or "—")
 
         self._rebuild_discography()
-        # Анимация «падения сверху» (Task 31): «Дискография» открывается
-        # с падением карточек и шапки за 0.250 с; отложенный запуск —
-        # к моменту таймера страница показана и скомпонована
-        QTimer.singleShot(0, self.play_drop_animation)
+        self.play_drop_animation()
 
     def play_drop_animation(self) -> None:
         """Страница исполнителя открывается: содержимое падает сверху."""
         widgets: list[QWidget] = [
-            self.btn_back, self.btn_edit, self.photo,
+            self.btn_back, self.btn_edit, self.btn_delete, self.photo,
             self.lbl_name, self.lbl_genre, self.lbl_discography,
         ]
         widgets.extend(
             self.grid.itemAt(i).widget() for i in range(self.grid.count())
         )
-        run_drop_in(widgets, block_container=self)
+        queue_drop_in(self, widgets, block_container=self)
 
     def _rebuild_discography(self) -> None:
         """Карточки альбомов, где исполнитель — автор/соавтор."""

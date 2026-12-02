@@ -1,13 +1,10 @@
 """Мастер оценивания альбома — полнооконный оверлей в 3 этапа.
 
-Открывается со страницы альбома (кнопка «Оценить?») или из окна
-«Вы успешно создали альбом, хотите оценить его сейчас?» после
-создания. Шаги:
-  1. УЧАСТНИКИ — выбор оценивающих из облачной библиотеки (это
-     ЗАРЕГИСТРИРОВАННЫЕ АККАНТЫ, см. dialogs/profile_dialog.py;
-     плитки пересобираются при каждом открытии). Хотя бы один —
-     он получит свой столбец на шаге 2. Плитки при выборе плавно
-     увеличиваются (RaterChip).
+Открывается со страницы альбома по кнопке «Оценить» или
+«Редактировать оценку», а также после создания альбома. Шаги:
+  1. УЧАСТНИКИ — выбор облачных профилей и временных гостей.
+     Каждый выбранный участник получает свой столбец на шаге 2.
+     Плитки при выборе плавно увеличиваются (RaterChip).
   2. ОЦЕНИВАНИЕ — треклист альбома (как на шаге 3 создания) со
      столбцом на каждого участника: в клетке оценка 0–11 с шагом 0.1
      (запятая и точка равнозначны; выше 11 ввести НЕВОЗМОЖНО — ввод
@@ -28,6 +25,8 @@
 заполненных клетках открывает подтверждение выхода (см.
 dialogs/exit_confirm_dialog.py) — «Выйти» закрывает мастер.
 """
+
+import sqlite3
 
 from PySide6.QtCore import (
     QSize,
@@ -64,6 +63,8 @@ from app.ui.widgets.glass import line_icon
 from app.ui.widgets.hoverable import HOVER_MS, HoverButton
 from app.ui.widgets.motion import SmoothScrollArea
 from app.ui.widgets.track_row import TRACK_INDEX_WIDTH, TRACK_ROW_HEIGHT
+from app.ui.widgets.toast import KIND_ERROR, notify
+from app.ui.widgets.user_avatar import user_avatar_icon
 
 COVER_RADIUS = 12
 SUMMARY_COVER = 180              # обложка на этапе «Итоги»
@@ -71,6 +72,9 @@ RATE_CELL_W = 56                 # ширина клетки оценки
 RATE_CELL_H = 30                 # высота клетки оценки
 RATE_ARTISTS_W = 150             # ширина колонки исполнителей трека
 RATE_STEP_NAMES = ["Участники", "Оценки", "Итоги"]
+GUEST_RATERS = {
+    name.casefold(): name for name in ("Кирилл", "Стёпа", "Илюха", "Ярик", "Бегемот")
+}
 SECRET_VALUE = 11.0              # «секретная» оценка
 RATE_MAX = 11.0                  # максимум клетки (11 — секретная)
 RATE_TITLE_MAX = 480             # перенос длинного названия на «Итогах»
@@ -110,8 +114,10 @@ class RaterChip(HoverButton):
 
     CHIP_HEIGHT = 40
 
-    def __init__(self, text: str, parent: QWidget | None = None) -> None:
+    def __init__(self, text: str, parent: QWidget | None = None, *, avatar: str = "") -> None:
         super().__init__(text, parent, outline_radius=13)
+        self.setIcon(user_avatar_icon(text, avatar, 24))
+        self.setIconSize(QSize(24, 24))
         self.setCheckable(True)
         self.setMinimumHeight(self.CHIP_HEIGHT)
         self.toggled.connect(lambda _checked: self._animate_scale(HOVER_MS))
@@ -149,11 +155,13 @@ class RateAlbumOverlay(QWidget):
         self.setObjectName("rateOverlay")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._album: Album | None = None
+        self._editing = False
         self._selected: set[str] = set()      # отмеченные участники
         self._raters: list[str] = []          # столбцы этапа 2
         self._rater_keys: list[str] = []
         self._rater_ids: list[str | None] = []
         self._cloud_members: dict[str, str] = {}
+        self._member_avatars: dict[str, str] = {}
         self._rater_options: dict[str, str] = {}
         self._values: list[list[float | None]] = []
         self._cells: list[list[QLineEdit]] = []
@@ -239,8 +247,6 @@ class RateAlbumOverlay(QWidget):
         title.setObjectName("sectionTitle")
         v.addWidget(title)
 
-        # Подсказка зависит от того, есть ли аккаунты-участники
-        # (наполняется в _rebuild_rater_chips)
         self.lbl_raters_hint = QLabel("", page)
         self.lbl_raters_hint.setObjectName("emptyHint")
         self.lbl_raters_hint.setWordWrap(True)
@@ -260,15 +266,17 @@ class RateAlbumOverlay(QWidget):
         v.addStretch(1)
         return page
 
-    def set_cloud_members(self, members: dict[str, str]) -> None:
-        if members == self._cloud_members:
+    def set_cloud_members(self, members: dict[str, str], avatars: dict[str, str] | None = None) -> None:
+        avatars = avatars or {}
+        if members == self._cloud_members and avatars == self._member_avatars:
             return
         self._cloud_members = dict(members)
+        self._member_avatars = dict(avatars)
         if self.isVisible() and self.steps.currentIndex() == 0:
             self._rebuild_rater_chips()
             self._update_next_state()
 
-    def _rebuild_rater_chips(self) -> None:
+    def _rebuild_rater_chips(self, *, select_saved: bool = False) -> None:
         # Чистим прошлую сборку
         while self.raters_flow.count():
             item = self.raters_flow.takeAt(0)
@@ -278,10 +286,32 @@ class RateAlbumOverlay(QWidget):
                 widget.deleteLater()
         self.rater_buttons = {}
         holder = self.raters_flow.parentWidget()
-        self._rater_options = self._cloud_members
-        self._selected.intersection_update(self._rater_options)
+        cloud_keys = {name.casefold(): key for key, name in self._cloud_members.items()}
+        previous_options = self._rater_options
+        self._rater_options = dict(self._cloud_members)
+        self._rater_options.update(
+            (key, name) for key, name in GUEST_RATERS.items() if key not in cloud_keys
+        )
+        saved = self._album.ratings if self._album is not None else None
+        saved_keys = set()
+        if saved is not None:
+            for index, name in enumerate(saved.rater_names):
+                key = saved.rater_id(index) or cloud_keys.get(name.casefold(), name.casefold())
+                self._rater_options.setdefault(key, name)
+                saved_keys.add(key)
+
+        if select_saved:
+            self._selected = saved_keys
+        else:
+            selected = self._selected.intersection(self._rater_options)
+            option_keys = {name.casefold(): key for key, name in self._rater_options.items()}
+            for key in self._selected - selected:
+                replacement = option_keys.get(previous_options.get(key, "").casefold())
+                if replacement is not None:
+                    selected.add(replacement)
+            self._selected = selected
         for key, name in self._rater_options.items():
-            btn = RaterChip(name, holder)
+            btn = RaterChip(name, holder, avatar=self._member_avatars.get(key, ""))
             btn.setObjectName("raterChip")
             btn.setChecked(key in self._selected)
             btn.toggled.connect(
@@ -331,7 +361,7 @@ class RateAlbumOverlay(QWidget):
         self.grid_area.setWidgetResizable(True)
         self.grid_area.setFrameShape(SmoothScrollArea.Shape.NoFrame)
         self.grid_area.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
         self.grid_area.setVerticalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAsNeeded
@@ -355,7 +385,7 @@ class RateAlbumOverlay(QWidget):
     def _build_grid(self) -> None:
         # Состав участников не менялся с прошлой сборки — значения
         # сохраняем (вернулись «Назад» поправить клетки и вернулись)
-        if set(self._rater_keys) != self._selected:
+        if not self._values or set(self._rater_keys) != self._selected:
             previous = {key: i for i, key in enumerate(self._rater_keys)}
             saved = self._album.ratings
             saved_keys = {saved.rater_id(i) or name.casefold(): i for i, name in enumerate(saved.rater_names)} if saved else {}
@@ -370,7 +400,7 @@ class RateAlbumOverlay(QWidget):
             ]
             self._raters = names
             self._rater_keys = keys
-            self._rater_ids = keys
+            self._rater_ids = [None if key == name.casefold() else key for key, name in zip(keys, names)]
 
         # Чистим прошлую сборку
         while self.grid_v.count():
@@ -379,6 +409,8 @@ class RateAlbumOverlay(QWidget):
             if widget is not None:
                 widget.hide()
                 widget.deleteLater()
+
+        self._avg_labels.clear()
 
         # Шапка: Номер | Трек | Исполнители | по клетке на участника
         head_row, _ = self._make_grid_row(
@@ -423,7 +455,6 @@ class RateAlbumOverlay(QWidget):
         lbl = QLabel("Средняя оценка", averages_holder)
         lbl.setObjectName("rateAvgLabel")
         averages_row.addWidget(lbl, 1)
-        self._avg_labels = []
         for _ in range(len(self._raters)):
             value_lbl = QLabel("—", averages_holder)
             value_lbl.setObjectName("rateAvgValue")
@@ -745,6 +776,8 @@ class RateAlbumOverlay(QWidget):
     def go_to_step(self, index: int) -> None:
         self._close_player()
         index = max(0, min(index, self.steps.count() - 1))
+        if index == 0 and self.steps.currentIndex() != 0:
+            self._rebuild_rater_chips()
         if index == 1:
             self._build_grid()
         if index == 2:
@@ -752,8 +785,7 @@ class RateAlbumOverlay(QWidget):
         self.steps.setCurrentIndex(index)
         self.lbl_step.setText(self._step_text(index))
         self.btn_back.setVisible(index > 0)
-        self.btn_listen.setVisible(index == 1
-                                   and bool(self._album and self._album.tracks))
+        self.btn_listen.setVisible(index == 1 and bool(self._raters and self._album.tracks))
         last = index == self.steps.count() - 1
         self.btn_next.setText("Готово" if last else "Далее →")
         self._update_next_state()
@@ -840,16 +872,20 @@ class RateAlbumOverlay(QWidget):
 
     def _finish(self) -> None:
         """«Готово»: оценки в базу, средняя — альбому, окно закрыто."""
-        STORE.rate_album(self._album, self._raters, self._values, rater_ids=self._rater_ids,
-                         preserve_other_raters=True)
         album = self._album
+        try:
+            STORE.rate_album(album, self._raters, self._values, rater_ids=self._rater_ids,
+                             track_removals=True)
+        except sqlite3.Error:
+            notify(self, "Не удалось сохранить оценки в локальной базе.", KIND_ERROR)
+            return
         self.hide()
         self.album_rated.emit(album)
 
     def _update_next_state(self) -> None:
         index = self.steps.currentIndex()
         if index == 0:
-            ready = bool(self._selected)
+            ready = self._editing or bool(self._selected)
         elif index == 1:
             ratings = AlbumRatings(
                 rater_names=self._raters, values=self._values
@@ -859,7 +895,7 @@ class RateAlbumOverlay(QWidget):
                 for row_cells in self._cells
                 for cell in row_cells
             )
-            ready = ratings.filled_count() > 0 and no_bad
+            ready = no_bad and (self._editing or ratings.filled_count() > 0)
         else:
             ready = True
         self.btn_next.setEnabled(ready)
@@ -902,15 +938,15 @@ class RateAlbumOverlay(QWidget):
     def open_for(self, album: Album) -> None:
         """Открыть мастер для альбома (чистое состояние)."""
         self._album = album
+        self._editing = album.rating is not None
+        self.lbl_title.setText("Редактирование оценки" if self._editing else "Оценивание альбома")
         self._selected = set()
         self._raters = []
         self._rater_keys = []
         self._rater_ids = []
         self._values = []
         self._cells = []
-        # Участники — актуальные аккаунты: могли появиться/удалиться
-        # с прошлого открытия
-        self._rebuild_rater_chips()
+        self._rebuild_rater_chips(select_saved=self._editing)
         self.lbl_rate_hint.hide()
         if self._exit_overlay is not None and self._exit_overlay.isVisible():
             self._exit_overlay.close_overlay()

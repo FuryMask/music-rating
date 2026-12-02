@@ -1,5 +1,7 @@
 """Главное окно, навигация по медиатеке и переключение страниц."""
 
+import sqlite3
+
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
@@ -57,7 +59,7 @@ class MainWindow(QMainWindow):
         self._after_create_overlay: RateAfterCreateOverlay | None = None
         self._profile_overlay: ProfileOverlay | None = None
         self._after_create_album: Album | None = None
-        self._pending_delete: Album | None = None
+        self._pending_delete: Album | Artist | None = None
         self._backfiller: ArtBackfiller | None = None
         # Стек навигации: каждый открытый экран запоминает, откуда он
         # открыт («шаг назад» вместо безусловного возврата на главную)
@@ -132,13 +134,14 @@ class MainWindow(QMainWindow):
         self.home_page.artist_opened.connect(self.open_artist)
         self.home_page.view_all.connect(self.open_list)
         self.album_page.back_clicked.connect(self.close_album)
-        self.album_page.delete_requested.connect(self._confirm_delete_album)
+        self.album_page.delete_requested.connect(self._confirm_delete)
         self.album_page.edit_requested.connect(self._open_edit_album)
         self.album_page.rate_requested.connect(self.open_rate_album)
         self.album_page.artist_opened.connect(self.open_artist_by_name)
         self.artist_page.back_clicked.connect(self.close_artist)
         self.artist_page.album_opened.connect(self.open_album)
         self.artist_page.edit_requested.connect(self.open_artist_editor)
+        self.artist_page.delete_requested.connect(self._confirm_delete)
         self.artist_editor.back_clicked.connect(self._go_back)
         self.artist_editor.artist_saved.connect(self._on_artist_saved)
         self.list_page.back_clicked.connect(self.close_list)
@@ -312,8 +315,9 @@ class MainWindow(QMainWindow):
 
     def _on_cloud_session_changed(self, session: CloudSession | None) -> None:
         members = self._cloud_upload.rating_members()
+        avatars = self._cloud_upload.avatars()
         if self._rate_overlay is not None:
-            self._rate_overlay.set_cloud_members(members)
+            self._rate_overlay.set_cloud_members(members, avatars)
         changed_albums = STORE.update_rater_names(members)
         if self.album_page.album is not None and self.album_page.album.id in changed_albums:
             self.album_page.set_album(self.album_page.album)
@@ -322,7 +326,9 @@ class MainWindow(QMainWindow):
         if session is None:
             self._profile_overlay.close_overlay()
         else:
-            self._profile_overlay.set_account(session, self._cloud_display_name(session))
+            self._profile_overlay.set_account(
+                session, self._cloud_display_name(session), avatars.get(session.user_id, ""),
+            )
 
     # --- Навигация со стеком: каждый экран помнит, откуда открыт ---
     def _push_current(self) -> None:
@@ -414,8 +420,8 @@ class MainWindow(QMainWindow):
         страницы уезжает вправо, карточки главной появляются каскадом.
         """
         self.home_page.refresh()
+        self.home_page.play_entrance()
         self._show_page(self.home_page, back=True)
-        QTimer.singleShot(0, self.home_page.play_entrance)
 
     def open_album(self, album: Album) -> None:
         self._push_current()
@@ -514,33 +520,39 @@ class MainWindow(QMainWindow):
         self._overlay.apply_auto_fill(data)
         self._overlay.open_autofill_warning()
 
-    # --- Удаление альбома (кнопка «Удалить» на его странице) ---
-    def _confirm_delete_album(self, album: Album | None) -> None:
-        """«Удалить» → окно подтверждения с названием альбома."""
-        if album is None:
+    # --- Удаление альбома или исполнителя ---
+    def _confirm_delete(self, item: Album | Artist | None) -> None:
+        if item is None:
             return
         self.search_panel.hide()
         if self._delete_overlay is None:
             self._delete_overlay = DeleteConfirmOverlay(self)
-            self._delete_overlay.confirmed.connect(self._delete_current_album)
-        self._pending_delete = album
-        self._delete_overlay.open(album.title)
+            self._delete_overlay.confirmed.connect(self._delete_selected)
+        self._pending_delete = item
+        if isinstance(item, Album):
+            title = "Удалить альбом?"
+            body = (f"«{item.title}» и его треки будут удалены из библиотеки. "
+                    "Исполнители останутся в базе. Действие нельзя отменить.")
+        else:
+            title = "Удалить исполнителя?"
+            body = (f"«{item.name}» будет удалён из локальной библиотеки и из списков "
+                    "исполнителей альбомов и треков. Альбомы, треки и оценки сохранятся.")
+        self._delete_overlay.open(title, body)
 
-    def _delete_current_album(self) -> None:
-        """Подтверждение получено: удалить альбом и вернуться на главную.
-
-        Исполнители НЕ трогаются: они независимы от альбомов
-        (см. store.delete_album). История навигации сбрасывается:
-        удалённого альбома больше нет, возврат «по шагам» к нему
-        не имеет смысла.
-        """
-        album = self._pending_delete
-        self._pending_delete = None
-        if album is None:
-            return
-        STORE.delete_album(album)
-        self._nav_stack.clear()
-        self._show_home()  # обновить главную и показать её
+    def _delete_selected(self) -> None:
+        item, self._pending_delete = self._pending_delete, None
+        if isinstance(item, Album):
+            STORE.delete_album(item)
+            self._nav_stack.clear()
+            self._show_home()
+        elif isinstance(item, Artist):
+            try:
+                STORE.delete_artist(item)
+            except sqlite3.Error:
+                notify(self, "Не удалось удалить исполнителя из локальной базы.", KIND_ERROR)
+                return
+            self.home_page.refresh()
+            self._go_back()
 
     # --- Редактирование альбома (кнопка «Редактировать») ---
     def _open_edit_album(self, album: Album | None) -> None:
@@ -573,7 +585,7 @@ class MainWindow(QMainWindow):
         if self._rate_overlay is None:
             self._rate_overlay = RateAlbumOverlay(self)
             self._rate_overlay.album_rated.connect(self._on_album_rated)
-        self._rate_overlay.set_cloud_members(self._cloud_upload.rating_members())
+        self._rate_overlay.set_cloud_members(self._cloud_upload.rating_members(), self._cloud_upload.avatars())
         self._rate_overlay.open_for(album)
         self._cloud_upload.poll()
 
@@ -613,8 +625,12 @@ class MainWindow(QMainWindow):
             self._profile_overlay.logout_requested.connect(self._cloud_upload.logout)
             self._profile_overlay.display_name_requested.connect(self._cloud_upload.update_display_name)
             self._cloud_upload.display_name_finished.connect(self._profile_overlay.display_name_finished)
+            self._profile_overlay.avatar_requested.connect(self._cloud_upload.update_avatar)
+            self._cloud_upload.avatar_finished.connect(self._profile_overlay.avatar_finished)
             self._profile_overlay.db_imported.connect(self._on_db_imported)
-        self._profile_overlay.open(session, self._cloud_display_name(session))
+        self._profile_overlay.open(
+            session, self._cloud_display_name(session), self._cloud_upload.avatars().get(session.user_id, ""),
+        )
 
     def _on_db_imported(self) -> None:
         """База импортирована (Task 30): обновить экраны.

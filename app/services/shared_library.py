@@ -13,7 +13,7 @@ from pathlib import Path
 from uuid import UUID
 
 from app.models import Album, AlbumRatings, Artist, ArtistDraft, TrackDraft
-from app.services.cloud_library import CloudError, LibraryItem, snapshot_library
+from app.services.cloud_library import CloudError, LibraryItem, profile_avatar_data, snapshot_library
 from app.store import COVERS_DIR
 
 BASELINE = "shared-baseline"
@@ -56,6 +56,11 @@ def member_names(status: dict) -> dict[str, str]:
         return {str(UUID(member["id"])): member["name"].strip() for member in status["members"]}
     except (TypeError, ValueError, KeyError, AttributeError):
         raise CloudError("Supabase вернул некорректный список участников.") from None
+
+
+def member_avatars(status: dict) -> dict[str, str]:
+    return {str(UUID(member["id"])): avatar for member in status["members"]
+            if (avatar := profile_avatar_data(member.get("avatar")))}
 
 
 def _participant_key(name: str, user_id: str | None, members: dict[str, str]) -> str:
@@ -151,7 +156,27 @@ def _personal_items(rows, members, shared) -> list[LibraryItem]:
     return result
 
 
-def upload_plan(store, status: dict, previous: dict[str, str]):
+def _removed_columns(removals: dict, album_ids: dict[str, str], members: dict[str, str]):
+    for local_id, entries in removals.items():
+        album_id = album_ids.get(local_id)
+        if album_id is not None:
+            for name, user_id in entries:
+                rater_key = _participant_key(name, user_id, members)
+                yield local_id, [name, user_id], LibraryItem(
+                    "rating", f"{album_id}:{rater_key}", f"Удаление оценки · {name}",
+                    {"album_id": album_id, "rater_key": rater_key, "name": name, "scores": {}},
+                )
+
+
+def unconfirmed_removals(removals, album_ids, members, receipts) -> dict:
+    pending = defaultdict(list)
+    for local_id, entry, item in _removed_columns(removals, album_ids, members):
+        if receipts.get(item.key) != record_hash(item):
+            pending[local_id].append(entry)
+    return dict(pending)
+
+
+def upload_plan(store, status: dict, previous: dict[str, str], *, removals: dict | None = None):
     remote_items = _rows(status["shared"])
     remote = {item.key: record_hash(item) for item in remote_items}
     remote_ratings = {item.key: item.payload["scores"] for item in remote_items if item.kind == "rating"}
@@ -160,7 +185,10 @@ def upload_plan(store, status: dict, previous: dict[str, str]):
     pending = []
     acknowledged = {}
     sent_hashes = {}
-    for item in shared_items(store, member_names(status), album_ids):
+    members = member_names(status)
+    current_items = shared_items(store, members, album_ids)
+    current_keys = {item.key for item in current_items}
+    for item in current_items:
         digest = record_hash(item)
         if remote.get(item.key) == digest:
             acknowledged[item.key] = digest
@@ -172,6 +200,16 @@ def upload_plan(store, status: dict, previous: dict[str, str]):
                 scores.update(item.payload["scores"])
                 item = replace(item, payload={**item.payload, "scores": scores})
             pending.append(item)
+    for _, _, item in _removed_columns(removals or {}, album_ids, members):
+        if item.key in current_keys or item.key in sent_hashes:
+            continue
+        digest = record_hash(item)
+        key = item.payload["rater_key"]
+        if remote.get(item.key) == digest or (item.key not in remote and key not in members and not key.startswith("local-")):
+            acknowledged[item.key] = digest
+        else:
+            pending.append(item)
+            sent_hashes[item.key] = digest
     return pending, acknowledged, album_ids, sent_hashes
 
 
@@ -209,12 +247,16 @@ def _local_date(timestamp: str) -> str:
     return date.isoformat(timespec="seconds")
 
 
-def _library_records(store, status: dict, members: dict[str, str]):
+def _library_records(store, status: dict, members: dict[str, str], removals: dict | None):
     shared = {item.key: item for item in _rows(status["shared"])}
     remote = {item.key: item for item in _personal_items(status["personal"], members, shared.values())}
     remote.update(shared)
+    detailed = {item.payload["album_id"] for item in remote.values() if item.kind == "rating"}
+    remote = {key: item for key, item in remote.items() if item.kind != "summary" or item.item_id not in detailed}
     album_ids = _album_ids(store, remote.values())
     local = {item.key: item for item in shared_items(store, members, album_ids)}
+    for _, _, item in _removed_columns(removals or {}, album_ids, members):
+        local.setdefault(item.key, item)
     return shared, remote, album_ids, local
 
 
@@ -222,8 +264,9 @@ def _has_local_change(local_digest: str | None, previous_digest: str | None) -> 
     return local_digest is not None and local_digest != previous_digest
 
 
-def comparison_items(store, status: dict, members: dict[str, str], previous: dict[str, str]) -> list[LibraryItem]:
-    _, remote, _, local = _library_records(store, status, members)
+def comparison_items(store, status: dict, members: dict[str, str], previous: dict[str, str],
+                     *, removals: dict | None = None) -> list[LibraryItem]:
+    _, remote, _, local = _library_records(store, status, members, removals)
     albums = {item.item_id: item.payload["title"] for item in [*local.values(), *remote.values()]
               if item.kind == "album"}
     differences = []
@@ -233,6 +276,8 @@ def comparison_items(store, status: dict, members: dict[str, str], previous: dic
         if local_digest == record_hash(item) or _has_local_change(local_digest, previous.get(key)):
             continue
         if item.kind == "rating":
+            if existing is None and not item.payload["scores"]:
+                continue
             title = albums.get(item.payload["album_id"], "Альбом")
             name = members.get(item.payload["rater_key"], item.payload["name"])
             label = f"{title} · {name}"
@@ -240,14 +285,17 @@ def comparison_items(store, status: dict, members: dict[str, str], previous: dic
             label = albums.get(item.item_id, "Альбом")
         else:
             label = item.payload["title" if item.kind == "album" else "name"]
-        change = "Обновлено в облаке" if existing is not None else "Только в облаке"
+        if item.kind == "rating" and not item.payload["scores"]:
+            change = "Оценка удалена в облаке"
+        else:
+            change = "Обновлено в облаке" if existing is not None else "Только в облаке"
         differences.append(replace(item, label=f"{label} — {change}"))
     return sorted(differences, key=lambda item: (item.label.casefold(), item.key))
 
 
-def download_plan(cloud, session, store, status: dict, previous: dict[str, str]):
+def download_plan(cloud, session, store, status: dict, previous: dict[str, str], *, removals: dict | None = None):
     members = member_names(status)
-    shared, remote, album_ids, local = _library_records(store, status, members)
+    shared, remote, album_ids, local = _library_records(store, status, members, removals)
     accepted = {}
     next_baseline = dict(previous)
     skipped = 0
@@ -293,8 +341,8 @@ def download_plan(cloud, session, store, status: dict, previous: dict[str, str])
 
     for album_id, album in albums.items():
         rating_items = list(ratings_by_album[album_id].values())
-        columns = [item.payload for item in rating_items]
-        if columns:
+        columns = [item.payload for item in rating_items if item.payload["scores"]]
+        if rating_items:
             keys = _track_keys(track.title for track in album.tracks)
             for item in rating_items:
                 if item.key in shared and item.key in accepted:

@@ -8,10 +8,8 @@
     «Создано вручную»; ниже — название, исполнители, «год · жанр»,
     ниже — оценка (цвет по шкале; только когда альбом оценён в
     мастере оценивания);
-  • НА УРОВНЕ ОБЛОЖКИ, в самом правом краю — сообщение «Этот альбом
-    ещё не оценили» и синяя кнопка «Оценить?» (сигнал
-    rate_requested): так начинается мастер оценивания. Видны только
-    пока у альбома нет оценки (Task 22);
+  • На уровне обложки справа — кнопка «Оценить» или
+    «Редактировать оценку», которая открывает мастер оценивания;
   • ПОД ШАПКОЙ — треклист или ОЦЕНКИ (Task 22):
       – альбом НЕ оценён → обычный треклист (№, название,
         исполнители трека);
@@ -21,10 +19,8 @@
         «Средняя оценка» каждого участника. Всё только для чтения;
   • имена исполнителей КЛИКАБЕЛЬНЫ: клик открывает страницу
     исполнителя (сигнал artist_opened ловит главное окно);
-  • справа сверху «Выгрузить» (НЕАКТИВНА — сетевые функции отложены;
-    подсказка «В разработке»), «Редактировать» (открывает мастер с
-    заполненными данными, сигнал edit_requested) и «Удалить»
-    (подтверждение, сигнал delete_requested).
+  • справа сверху «Редактировать» (открывает мастер с заполненными данными,
+    сигнал edit_requested) и «Удалить» (подтверждение, сигнал delete_requested).
 
 Страница живёт в QStackedWidget рабочей зоны: верхняя полоса и
 сайдбар остаются на месте.
@@ -34,7 +30,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote
 from xml.sax.saxutils import escape
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QFrame,
@@ -55,7 +51,7 @@ from app.ui.pages.rate_album import (
 )
 from app.ui.widgets import art_cache
 from app.ui.widgets.cover_view import CoverView
-from app.ui.widgets.drop_animation import run_drop_in
+from app.ui.widgets.drop_animation import queue_drop_in
 from app.ui.widgets.glass import line_icon
 from app.ui.widgets.hoverable import HoverButton
 from app.ui.widgets.motion import BASE_MS, SmoothScrollArea
@@ -108,7 +104,7 @@ class AlbumDetailPage(QWidget):
     back_clicked = Signal()
     delete_requested = Signal(object)  # Album — «Удалить» → подтверждение
     edit_requested = Signal(object)    # Album — «Редактировать» → мастер
-    rate_requested = Signal(object)    # Album — «Оценить?» → мастер оценки
+    rate_requested = Signal(object)    # Album — открыть мастер оценки
     artist_opened = Signal(str)        # имя исполнителя — клик по ссылке
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -122,21 +118,9 @@ class AlbumDetailPage(QWidget):
         root.setContentsMargins(36, 28, 36, 24)
         root.setSpacing(20)
 
-        # --- Кнопка «назад» слева, «Выгрузить»/«Редактировать»/«Удалить»
-        # справа ---
+        # --- Кнопка «Назад» слева, «Редактировать» и «Удалить» справа ---
         self.btn_back = BackButton(self)
         self.btn_back.clicked.connect(self.back_clicked.emit)
-        # «Выгрузить» — публикация альбома в облако; сетевые функции
-        # пока отложены. Кнопка НЕАКТИВНА (setEnabled(False) — клики
-        # невозможны), но подсказка при наведении работает: Qt
-        # доставляет ToolTip и отключённым виджетам (проверено).
-        # Отдельный стиль #uploadAlbumButton:disabled — серая, как
-        # неактивные поля мастера.
-        self.btn_upload = HoverButton("Выгрузить", self)
-        self.btn_upload.setObjectName("uploadAlbumButton")
-        self.btn_upload.setToolTip("В разработке")
-        self.btn_upload.setEnabled(False)
-        self.btn_upload.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_edit = HoverButton("Редактировать", self)
         self.btn_edit.setObjectName("editAlbumButton")
         self.btn_edit.setToolTip("Изменить данные альбома")
@@ -150,14 +134,10 @@ class AlbumDetailPage(QWidget):
             lambda: self.delete_requested.emit(self._album)
         )
         back_row = QHBoxLayout()
-        # Зазор между «Выгрузить»/«Редактировать» и «Удалить» — ЗДЕСЬ, а
-        # не margin в QSS: обводка ховера рисуется по всей ширине
-        # виджета, и margin-right в QSS делал её длиннее самой кнопки
-        # (Task 19)
+        # Раскладка оставляет зазор между обводками кнопок.
         back_row.setSpacing(10)
         back_row.addWidget(self.btn_back)
         back_row.addStretch(1)
-        back_row.addWidget(self.btn_upload)   # слева от «Редактировать»
         back_row.addWidget(self.btn_edit)
         back_row.addWidget(self.btn_delete)
         root.addLayout(back_row)
@@ -244,7 +224,7 @@ class AlbumDetailPage(QWidget):
         info_row.addWidget(text_holder, 0, Qt.AlignmentFlag.AlignVCenter)
         info_row.addStretch(1)
 
-        # --- «Этот альбом ещё не оценили» + синяя кнопка «Оценить?» —
+        # --- Действие с оценкой —
         # на уровне обложки, В САМОМ ПРАВОМ краю (Task 22, п. 4).
         # Поля держателя — запас под ховер-рост кнопки, иначе её края
         # срезаются границей держателя
@@ -258,7 +238,7 @@ class AlbumDetailPage(QWidget):
         self.lbl_not_rated.setObjectName("notRatedHint")
         self.lbl_not_rated.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         rate_v.addWidget(self.lbl_not_rated)
-        self.btn_rate = HoverButton("Оценить?", self.rate_side)
+        self.btn_rate = HoverButton("Оценить", self.rate_side)
         self.btn_rate.setObjectName("rateNowButton")
         self.btn_rate.setToolTip("Открыть оценивание альбома")
         self.btn_rate.clicked.connect(
@@ -320,21 +300,16 @@ class AlbumDetailPage(QWidget):
         self._set_source(album)
         self._sync_rating(album)
         self._rebuild_tracks(album)
-        # Появление содержимого (Task 39): строки треклиста/оценок
-        # «всплывают» каскадом. Отложенно — страницу сейчас покажет
-        # главное окно, и к моменту таймера строки уже видимы
-        QTimer.singleShot(0, self.play_entrance)
+        self.play_entrance()
 
     def play_entrance(self) -> None:
         """Каскадное появление строк нижнего сегмента."""
-        if not self.isVisible():
-            return
         rows: list[QWidget] = []
         for index in range(self.tracks_v.count()):
             widget = self.tracks_v.itemAt(index).widget()
             if widget is not None:
                 rows.append(widget)
-        run_drop_in(rows, ms=BASE_MS - 20, offset=10, stagger=24)
+        queue_drop_in(self, rows, ms=BASE_MS - 20, offset=10, stagger=24)
 
     # --- Откуда альбом ----------------------------------------------------
     def _set_source(self, album: Album) -> None:
@@ -379,15 +354,14 @@ class AlbumDetailPage(QWidget):
 
     # --- Оценка: строка под «год · жанр» + блок «Оценить?» справа ---
     def _sync_rating(self, album: Album) -> None:
-        """Показать оценку или предложение оценить (взаимно исключны)."""
-        if album.rating is not None:
+        rated = album.rating is not None
+        if rated:
             self.lbl_rating.setText(f"Оценка: {album.rating:.1f}")
             self.lbl_rating.setStyleSheet(f"color: {rating_color(album.rating)};")
-            self.lbl_rating.show()
-            self.rate_side.hide()
-        else:
-            self.lbl_rating.hide()
-            self.rate_side.show()
+        self.lbl_rating.setVisible(rated)
+        self.lbl_not_rated.setVisible(not rated)
+        self.btn_rate.setText("Редактировать оценку" if rated else "Оценить")
+        self.btn_rate.setToolTip(self.btn_rate.text())
 
     # --- Треклист / сетка оценок ------------------------------------------
     def _rebuild_tracks(self, album: Album) -> None:

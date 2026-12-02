@@ -1,14 +1,13 @@
-"""Подтверждение удаления альбома (кнопка «Удалить» на его странице).
+"""Подтверждение удаления альбома или исполнителя.
 
 Тот же стиль, что у остальных внутриприложных окон (см.
 dialogs/autofill_warning_dialog.py):
   • фон оверлея — РАЗМЫТЫЙ снимок главного окна (grab + blur);
   • карточка (#dialogCard) поднимается из низа с проявлением;
-  • «Удалить альбом?» красным (#dangerTitle), тело белым;
+  • заголовок красным (#dangerTitle), пояснение белым;
   • «Отмена» (ghost) и красная «Удалить» (#dangerButton).
 
-Esc = отмена. Подтверждение → сигнал confirmed: главное окно
-удаляет альбом из базы и возвращается на главную страницу.
+Esc закрывает окно. Подтверждение отправляет сигнал confirmed главному окну.
 """
 
 from PySide6.QtCore import (
@@ -38,7 +37,7 @@ BLUR_RADIUS = 26
 
 
 class DeleteConfirmOverlay(QWidget):
-    """Оверлей «точно удалить этот альбом?» поверх главного окна."""
+    """Оверлей подтверждения удаления над главным окном."""
 
     confirmed = Signal()  # «Удалить» — удаляем
 
@@ -60,13 +59,14 @@ class DeleteConfirmOverlay(QWidget):
         v.setContentsMargins(24, 22, 24, 22)
         v.setSpacing(12)
 
-        title = QLabel("Удалить альбом?", self.card)
-        title.setObjectName("dangerTitle")
-        v.addWidget(title)
+        self.lbl_title = QLabel(self.card)
+        self.lbl_title.setObjectName("dangerTitle")
+        v.addWidget(self.lbl_title)
 
         body = QLabel("", self.card)
         body.setObjectName("warningBody")
         body.setWordWrap(True)
+        body.setTextFormat(Qt.TextFormat.PlainText)
         v.addWidget(body)
         self.lbl_body = body
 
@@ -90,12 +90,9 @@ class DeleteConfirmOverlay(QWidget):
         )
 
     # --- Открытие / закрытие -----------------------------------------------
-    def open(self, album_title: str) -> None:
-        """Показать поверх окна с именем альбома в тексте."""
-        self.lbl_body.setText(
-            f"«{album_title}» и его треки будут удалены из библиотеки. "
-            "Исполнители останутся в базе. Действие нельзя отменить."
-        )
+    def open(self, title: str, body: str) -> None:
+        self.lbl_title.setText(title)
+        self.lbl_body.setText(body)
         parent = self.parentWidget()
         # Снимок ДО показа оверлея — иначе в кадр попал бы он сам
         self._bg = _make_blurred(parent.grab())

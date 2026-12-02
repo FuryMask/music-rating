@@ -19,9 +19,9 @@ HTTP 451 «Unavailable For Legal Reasons». Пользователю из Рос
 альбома (название, версия издания, год, жанр, обложка coverUri),
 исполнителей альбома и треки с ПОЛНЫМ списком исполнителей каждого
 трека (главный артист + фиты, в порядке приложения) — дозапросов
-по трекам, в отличие от Deezer, не нужно. Фото исполнителей в
-ответе нет — их, как и у Genius, фоново дозагружает ArtBackfiller
-с Deezer. Поле «версия издания» у альбома/трека («Deluxe», «Live»)
+по трекам, в отличие от Deezer, не нужно. Для исполнителей
+используем изображения с типом from-artist-photos. Поле «версия
+издания» у альбома/трека («Deluxe», «Live»)
 дописывается к названию в скобках — как у Deezer/Spotify в одном
 поле; пользователь может поправить в мастере.
 
@@ -42,6 +42,7 @@ import os
 import re
 import uuid
 from dataclasses import dataclass, field
+from urllib.parse import urlencode
 
 from PySide6.QtCore import QEventLoop, QUrl
 from PySide6.QtNetwork import (
@@ -112,6 +113,7 @@ class YandexMusicAlbum:
     album_id: str = ""   # «yandex:<id>» — запоминается у созданного
                          # альбома, чтобы ссылку нельзя было использовать
                          # второй раз
+    artist_ids: dict[str, str] = field(default_factory=dict)  # имя → ID артиста
 
     def download_image(self, url: str | None) -> str | None:
         """Скачать картинку этого источника (у DeezerAlbum/SpotifyAlbum
@@ -167,7 +169,7 @@ def _friendly_error(reply: QNetworkReply) -> str:
     return with_vpn_hint("Не удалось связаться с Яндекс Музыкой. Проверьте интернет.")
 
 
-def _get_json(url: str) -> dict:
+def _get_json(url: str, *, form: dict | None = None) -> dict:
     """Синхронный GET с заголовком клиента → разобранный JSON.
 
     HTTP-ошибки (404/451/…) отдают JSON с описанием ошибки в теле —
@@ -175,9 +177,16 @@ def _get_json(url: str) -> dict:
     вместо сетевого шаблона.
     """
     loop = QEventLoop()
-    reply = _manager().get(_json_request(url))
+    request = _json_request(url)
+    if form is None:
+        reply = _manager().get(request)
+    else:
+        request.setTransferTimeout(4000)
+        request.setHeader(QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/x-www-form-urlencoded")
+        reply = _manager().post(request, urlencode(form, doseq=True).encode("ascii"))
     reply.finished.connect(loop.quit)
-    loop.exec()
+    if not reply.isFinished():
+        loop.exec()
     return _read_json(reply)
 
 
@@ -272,13 +281,26 @@ def _append_version(title: str, version: str) -> str:
 def _cover_url(entry: dict) -> str | None:
     """URL обложки из coverUri/ogImage: плейсхолдер %%size%% заменяется
     на крупный размер (как в приложении Яндекса)."""
-    raw = entry.get("coverUri") or entry.get("ogImage") or ""
-    raw = str(raw).strip()
-    if not raw:
+    return _image_url(entry.get("coverUri") or entry.get("ogImage"))
+
+
+def _image_url(uri: str | None) -> str | None:
+    if not isinstance(uri, str) or not uri.strip():
         return None
-    if "%%size%%" in raw:
-        raw = raw.replace("%%size%%", "400x400")
-    return raw
+    raw = uri.strip().replace("%%size%%", "400x400").replace("%%", "400x400")
+    if "://" not in raw:
+        raw = "https://" + raw.removeprefix("//")
+    url = QUrl(raw)
+    return raw if url.isValid() and url.host() and url.scheme() in ("https", "http") else None
+
+
+def _artist_photo(entry: dict) -> str | None:
+    for key in ("cover", "cutoutCover"):
+        cover = entry.get(key)
+        if isinstance(cover, dict) and cover.get("type") == "from-artist-photos":
+            if photo := _image_url(cover.get("uri")):
+                return photo
+    return None
 
 
 def _dedup(names: list[str]) -> list[str]:
@@ -311,11 +333,23 @@ def _parse_album(payload: dict, requested_id: str) -> "YandexMusicAlbum":
 
     genre = map_genre(str(result.get("genre") or ""))
 
-    artist_names = _dedup([
-        str(entry.get("name") or "").strip()
-        for entry in result.get("artists") or []
-        if isinstance(entry, dict)
-    ])
+    photos: dict[str, str] = {}
+    artist_ids: dict[str, str] = {}
+
+    def read_artists(entries: list) -> list[str]:
+        names = []
+        for entry in entries:
+            if not isinstance(entry, dict) or not (name := str(entry.get("name") or "").strip()):
+                continue
+            names.append(name)
+            artist_id = str(entry.get("id") or "")
+            if artist_id.isascii() and artist_id.isdigit():
+                artist_ids.setdefault(name, artist_id)
+            if name not in photos and (photo := _artist_photo(entry)):
+                photos[name] = photo
+        return _dedup(names)
+
+    artist_names = read_artists(result.get("artists") or [])
 
     tracks: list[YandexMusicTrack] = []
     entries = result.get("tracks") or [
@@ -329,11 +363,7 @@ def _parse_album(payload: dict, requested_id: str) -> "YandexMusicAlbum":
         track_title = _append_version(base_title, str(raw.get("version") or ""))
         if not track_title:
             continue
-        names = _dedup([
-            str(entry.get("name") or "").strip()
-            for entry in raw.get("artists") or []
-            if isinstance(entry, dict)
-        ])
+        names = read_artists(raw.get("artists") or [])
         if not names:
             # у трека нет исполнителей (бывает у редких записей) —
             # остаются исполнители альбома
@@ -361,8 +391,9 @@ def _parse_album(payload: dict, requested_id: str) -> "YandexMusicAlbum":
         cover_url=_cover_url(result),
         artist_names=artist_names,
         tracks=tracks,
-        photos={},
+        photos=photos,
         album_id=f"yandex:{album_id}",
+        artist_ids=artist_ids,
     )
 
 
@@ -392,8 +423,21 @@ def read_playback_album(reply: QNetworkReply, album_id: str) -> YandexMusicAlbum
 
 def load_album_from_link(link_text: str) -> YandexMusicAlbum:
     """Ссылка → данные альбома (разобрать ссылку + запросить API)."""
-    album_id = resolve_album_id(link_text)
-    return fetch_album(album_id)
+    album = fetch_album(resolve_album_id(link_text))
+    missing = {artist_id: name for name, artist_id in album.artist_ids.items() if name not in album.photos}
+    if not missing:
+        return album
+    try:
+        details = _get_json(f"{API_BASE}/artists", form={"artist-ids": list(missing)[:100]}).get("result")
+    except YandexMusicError:
+        return album
+    if isinstance(details, list):
+        for artist in details:
+            if isinstance(artist, dict):
+                name = missing.get(str(artist.get("id")))
+                if name is not None and (photo := _artist_photo(artist)):
+                    album.photos[name] = photo
+    return album
 
 
 def save_image_bytes(raw: bytes) -> str | None:

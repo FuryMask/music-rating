@@ -58,10 +58,29 @@ def pre_hide(widgets: list[QWidget]) -> None:
     for widget in widgets:
         if widget is None or not shiboken6.isValid(widget):
             continue
-        effect = QGraphicsOpacityEffect(widget)
-        effect.setOpacity(0.0)
-        widget.setGraphicsEffect(effect)
-        widget._drop_pre_effect = effect  # подхватится в _animate_one
+        previous = getattr(widget, "_drop_anim", None)
+        if previous is not None and previous.state() == QAbstractAnimation.State.Running:
+            previous.setCurrentTime(previous.duration())
+        if getattr(widget, "_drop_pre_effect", None) is None:
+            effect = QGraphicsOpacityEffect(widget)
+            effect.setOpacity(0.0)
+            widget.setGraphicsEffect(effect)
+            widget._drop_pre_effect = effect
+
+
+def queue_drop_in(owner: QWidget, widgets: list[QWidget], **options) -> None:
+    """Спрятать цели до показа страницы, запустить после компоновки."""
+    prepared = [widget for widget in widgets
+                if widget is not None and shiboken6.isValid(widget) and not widget.isHidden()]
+    pre_hide(prepared)
+    QTimer.singleShot(0, owner, lambda: run_drop_in(prepared, **options))
+
+
+def _discard_pre_hide(widget: QWidget) -> None:
+    pre_effect = getattr(widget, "_drop_pre_effect", None)
+    if pre_effect is not None and shiboken6.isValid(pre_effect):
+        widget.setGraphicsEffect(None)
+    widget._drop_pre_effect = None
 
 
 def run_drop_in(widgets: list[QWidget], ms: int = DROP_MS,
@@ -78,10 +97,14 @@ def run_drop_in(widgets: list[QWidget], ms: int = DROP_MS,
     позже предыдущего. 0 — все одновременно (поведение Task 31, его
     проверяют тесты; каскад используется там, где порядок красив).
     """
-    targets = [
-        w for w in widgets
-        if w is not None and shiboken6.isValid(w) and w.isVisible()
-    ]
+    targets = []
+    for widget in widgets:
+        if widget is None or not shiboken6.isValid(widget):
+            continue
+        if widget.isVisible():
+            targets.append(widget)
+        else:
+            _discard_pre_hide(widget)
     if not targets:
         return
 
@@ -100,6 +123,7 @@ def run_drop_in(widgets: list[QWidget], ms: int = DROP_MS,
             _animate_one(widget, ms, offset)
         return
 
+    pre_hide(targets)
     batch = object()
     for widget in targets:
         reset = getattr(widget, "_reset_hover", None)
@@ -123,6 +147,8 @@ def _animate_if_visible(widget: QWidget, ms: int, offset: int, batch: object) ->
         widget._drop_pending = None
         if widget.isVisible():
             _animate_one(widget, ms, offset)
+        else:
+            _discard_pre_hide(widget)
 
 
 def _unblock(container: QWidget) -> None:

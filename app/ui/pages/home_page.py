@@ -32,7 +32,7 @@ from app.store import STORE
 from app.ui.pages.collection_page import MODE_ARTISTS, MODE_RATED, MODE_UNRATED
 from app.ui.widgets import AlbumCard, ArtistCard, Section, ViewAllTile
 from app.ui.widgets.album_card import CARD_SIZE
-from app.ui.widgets.drop_animation import run_drop_in
+from app.ui.widgets.drop_animation import queue_drop_in
 from app.ui.widgets.motion import BASE_MS, SmoothScrollArea
 from app.ui.widgets.section import CARD_SPACING, EDGE_PAD
 
@@ -96,13 +96,11 @@ class HomePage(SmoothScrollArea):
         анимирует разделы целиком (см. drop_animation в MainWindow) —
         здесь только карточки, чтобы не спорить с той анимацией.
         """
-        if not self.isVisible():
-            return
         cards: list[QWidget] = []
         for section in (self.section_recent, self.section_rated,
                         self.section_unrated, self.section_artists):
             cards.extend(section.cards())
-        run_drop_in(cards, ms=BASE_MS + 20, offset=14, stagger=22)
+        queue_drop_in(self, cards, ms=BASE_MS + 20, offset=14, stagger=22)
 
     # --- Перестройка по данным базы ---
     def _data_signature(self) -> tuple:

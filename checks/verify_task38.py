@@ -104,7 +104,9 @@ def _artist(entry_id: int, name: str) -> dict:
 
 def _album_full(base: str) -> dict:
     """Альбом «Группа крови» (id 130644) — как отдаёт настоящий API."""
-    kino = _artist(1306, "Кино")
+    kino = {**_artist(1306, "Кино"), "cover": {
+        "type": "from-artist-photos", "uri": f"{base}/photos/kino/%%",
+    }}
     return {
         "invocationInfo": {"req-id": "mock-1", "hostname": "mock"},
         "result": {
@@ -122,7 +124,9 @@ def _album_full(base: str) -> dict:
                 {"id": 1001, "title": "Группа крови", "durationMs": 284000,
                  "version": None, "artists": [kino]},
                 {"id": 1002, "title": "Закрой за мной дверь, я ухожу",
-                 "artists": [kino, _artist(7, "Гость")]},
+                 "artists": [kino, {**_artist(7, "Гость"), "cover": {
+                     "type": "from-album-cover", "uri": f"{base}/covers/kino/%%",
+                 }}]},
                 {"id": 1003, "title": "В наших глазах",
                  "artists": [kino, _artist(7, "Гость")]},
                 # дубль исполнителя в списке + версия трека
@@ -170,6 +174,18 @@ class _MockHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_POST(self) -> None:
+        if self.path != "/artists":
+            self._send_json({}, status=404)
+            return
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode("ascii")
+        if "artist-ids=8" not in body:
+            self._send_json({"result": []})
+            return
+        self._send_json({"result": [{**_artist(8, "Роберт"), "cover": {
+            "type": "from-artist-photos", "uri": f"http://127.0.0.1:{MOCK_PORT}/photos/kino/%%",
+        }}]})
+
     def do_GET(self) -> None:
         path = urlparse(self.path).path
         if path.startswith("/albums/") and path.endswith("/with-tracks"):
@@ -215,7 +231,7 @@ class _MockHandler(BaseHTTPRequestHandler):
                     status=404,
                 )
             return
-        if path == "/covers/kino/400x400":
+        if path in ("/covers/kino/400x400", "/photos/kino/400x400"):
             self.send_response(200)
             self.send_header("Content-Type", "image/jpeg")
             self.send_header("Content-Length", str(len(FAKE_COVER)))
@@ -394,13 +410,15 @@ check("трек без исполнителей → фолбэк на альбо
 check("трек 7: второй фит",
       album.tracks[6].artists == ["Кино", "Гость 2"])
 check("album_id «yandex:<id>»", album.album_id == "yandex:130644")
-check("фото исполнителей в ответе нет (дозагрузит ArtBackfiller)",
-      album.photos == {})
+check("отличаем настоящее фото исполнителя от обложек его работ",
+      album.photos == {"Кино": f"http://127.0.0.1:{MOCK_PORT}/photos/kino/400x400"})
 
 by_link = ym.load_album_from_link("https://music.yandex.ru/album/130644")
 check("load_album_from_link сквозь resolve+fetch",
       by_link.title == "Группа крови" and len(by_link.tracks) == 8
       and by_link.album_id == "yandex:130644")
+check("импорт запрашивает профили артистов, если в альбоме нет фото",
+      set(by_link.photos) == {"Кино", "Роберт"})
 
 # ============================================================
 print("--- 4. Альбом с версией издания, без жанра ---")
@@ -480,6 +498,8 @@ check("мастер открыт", wizard is not None and wizard.isVisible())
 check("название заполнено", wizard.input_title.text() == "Группа крови")
 check("год заполнен", wizard.input_year.text() == "1988")
 check("жанр заполнен (Рок)", wizard.combo_genre.currentText() == "Рок")
+check("новые жанры доступны в списке",
+      all(wizard.combo_genre.findText(genre) >= 0 for genre in ("Рэп", "Рейдж", "Плаггнби", "Дрилл")))
 check("source_id в черновике", wizard.draft.source_id == "yandex:130644")
 check("исполнители альбома созданы",
       [a.name for a in wizard.draft.artists] == ["Кино"])
@@ -489,6 +509,17 @@ check("исполнитель трека 4: Кино + Роберт",
 check("обложка скачалась с мока",
       wizard.draft.cover_path is not None
       and (APP / wizard.draft.cover_path).exists())
+check("портрет связан с артистом отдельно от обложки",
+      STORE.find_artist("Кино").photo_path
+      and STORE.find_artist("Кино").photo_path != wizard.draft.cover_path)
+guest = STORE.find_artist("Гость")
+fallback_album = STORE.add_album(AlbumDraft(
+    title="Релиз гостя", source_id="yandex:42", cover_path=wizard.draft.cover_path,
+    artists=[ArtistDraft(name=guest.name, existing=True)],
+))
+check("у артиста без портрета не подставляется обложка Яндекс Музыки",
+      guest.photo_path is None and STORE.artist_avatar_path(guest) is None)
+STORE.delete_album(fallback_album)
 
 # ============================================================
 print("--- 9. Защита от повторной загрузки ---")
