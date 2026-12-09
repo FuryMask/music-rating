@@ -41,7 +41,8 @@ from PySide6.QtWidgets import (
 )
 
 from app.models import Album, AlbumRatings
-from app.store import STORE
+from app.services.annual_recap import excel_album_ids
+from app.store import DATA_DIR, STORE
 from app.theme import ACCENT, rating_color
 from app.ui.pages.rate_album import (
     RATE_ARTISTS_W,
@@ -146,14 +147,14 @@ class AlbumDetailPage(QWidget):
         info_row = QHBoxLayout()
         info_row.setSpacing(28)
 
-        # Надпись «old» НАД обложкой (на всех альбомах, без условий) —
-        # обложка обёрнута в колонку: надпись сверху, обложка под ней
+        self._excel_albums = excel_album_ids(DATA_DIR / "recaps")
         cover_holder = QWidget(self)
         cover_col = QVBoxLayout(cover_holder)
         cover_col.setContentsMargins(0, 0, 0, 0)
         cover_col.setSpacing(5)
         self.lbl_old_mark = QLabel("old", cover_holder)
         self.lbl_old_mark.setObjectName("oldCoverMark")
+        self.lbl_old_mark.hide()
         cover_col.addWidget(self.lbl_old_mark)
 
         self.cover = CoverView(
@@ -210,6 +211,7 @@ class AlbumDetailPage(QWidget):
 
         self.lbl_meta = QLabel(text_holder)
         self.lbl_meta.setObjectName("detailMeta")
+        self.lbl_meta.setTextFormat(Qt.TextFormat.PlainText)
         text_col.addWidget(self.lbl_meta)
 
         # Оценка альбома (цвет по шкале) — под «год · жанр»; видна
@@ -297,6 +299,7 @@ class AlbumDetailPage(QWidget):
         self.lbl_title.setText(album.title)
         self.lbl_artists.setText(self._artists_html(album))
         self.lbl_meta.setText(album.meta_text)
+        self.lbl_old_mark.setVisible(album.source_id in self._excel_albums)
         self._set_source(album)
         self._sync_rating(album)
         self._rebuild_tracks(album)

@@ -112,6 +112,8 @@ def snapshot_library(store) -> list[LibraryItem]:
             "tracks": [{"title": track.title, "artists": [artist.name for artist in track.artists]}
                        for track in album.tracks],
         }
+        if album.release_type:
+            payload["release_type"] = album.release_type
         label = " — ".join(filter(None, (album.title, album.artists_text)))
         images = attach(payload, {"cover": album.cover_path})
         items.append(LibraryItem("album", album.id, label, payload, images))

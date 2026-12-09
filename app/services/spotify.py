@@ -641,6 +641,7 @@ def fetch_album(album_id: str, *, catalog=None) -> "SpotifyAlbum":
         tracks=tracks,
         photos=photos,
         album_id=f"spotify:{album_id}",
+        release_type=str(data.get("album_type") or ""),
     )
 
 
@@ -702,6 +703,8 @@ class SpotifyAlbum:
     album_id: str = ""   # «spotify:<id>» — запоминается у созданного
                          # альбома, чтобы ссылку нельзя было использовать
                          # второй раз
+
+    release_type: str = ""
 
     def download_image(self, url: str | None) -> str | None:
         """Скачать картинку этого источника (поле мастера — без привязки

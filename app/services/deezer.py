@@ -71,6 +71,7 @@ class DeezerAlbum:
     photos: dict[str, str] = field(default_factory=dict)   # имя → URL фото
     album_id: str = ""   # id альбома — запоминается у созданного альбома,
                          # чтобы ссылку нельзя было использовать второй раз
+    release_type: str = ""
 
     def download_image(self, url: str | None) -> str | None:
         """Скачать картинку этого источника (у SpotifyAlbum такой же
@@ -381,6 +382,7 @@ def fetch_album(album_id: str) -> DeezerAlbum:
         tracks=tracks,
         photos=photos,
         album_id=album_id,
+        release_type=str(data.get("record_type") or ""),
     )
 
 

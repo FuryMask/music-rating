@@ -10,16 +10,16 @@ from PySide6.QtWidgets import (
 
 from app.ui.widgets.glass import line_icon, paint_glass
 from app.ui.widgets.hoverable import HoverButton
+from app.ui.widgets.recap_brand import RecapBrand
 
 TOP_BAR_HEIGHT = 64   # высота полосы
 SEARCH_WIDTH = 440    # ширина поля поиска
-LOGO_TEXT = "Music Rating"
 
 
 class TopBar(QWidget):
     """Полоса сверху: логотип слева и поле поиска по центру."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, recap_year: int | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("topBar")
         self.setFixedHeight(TOP_BAR_HEIGHT)
@@ -29,8 +29,8 @@ class TopBar(QWidget):
         layout.setSpacing(0)
 
         # --- Левая колонка: логотип ---
-        self.logo = QLabel(LOGO_TEXT, self)
-        self.logo.setObjectName("logo")
+        self.logo = RecapBrand(recap_year, self)
+        self.logo.setFixedSize(self.logo.sizeHint())
         mark = QLabel(self)
         mark.setObjectName("brandMark")
         mark.setFixedSize(34, 34)

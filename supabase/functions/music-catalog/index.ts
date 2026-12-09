@@ -126,7 +126,7 @@ async function spotifyAlbum(id: string, signal: AbortSignal): Promise<Json> {
       // Artist photos are optional.
     }
   });
-  return { album: { name: album.name, release_date: album.release_date, images: album.images,
+  return { album: { name: album.name, release_date: album.release_date, album_type: album.album_type, images: album.images,
                      artists: album.artists, genres: album.genres, tracks: {
                        items: tracks.map(({ name, artists }) => ({ name, artists })),
                      } }, photos };

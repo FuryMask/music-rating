@@ -114,6 +114,7 @@ class YandexMusicAlbum:
                          # альбома, чтобы ссылку нельзя было использовать
                          # второй раз
     artist_ids: dict[str, str] = field(default_factory=dict)  # имя → ID артиста
+    release_type: str = ""
 
     def download_image(self, url: str | None) -> str | None:
         """Скачать картинку этого источника (у DeezerAlbum/SpotifyAlbum
@@ -394,6 +395,7 @@ def _parse_album(payload: dict, requested_id: str) -> "YandexMusicAlbum":
         photos=photos,
         album_id=f"yandex:{album_id}",
         artist_ids=artist_ids,
+        release_type=str(result.get("type") or ""),
     )
 
 

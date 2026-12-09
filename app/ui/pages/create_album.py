@@ -80,6 +80,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.models import (
+    RELEASE_ALBUM, RELEASE_SINGLE, RELEASE_OTHER, release_type_label,
     STARTER_GENRES,
     Album,
     AlbumDraft,
@@ -277,6 +278,19 @@ class CreateAlbumOverlay(QWidget):
             "Жанр", self.combo_genre, optional=True, badge=self.badge_genre
         ))
 
+        self.combo_release_type = DarkComboBox(form_holder)
+        self.combo_release_type.setPlaceholderText("Выбрать тип")
+        self.combo_release_type.addItems((RELEASE_ALBUM, RELEASE_SINGLE, RELEASE_OTHER))
+        self.input_release_type = QLineEdit(form_holder)
+        self.input_release_type.setPlaceholderText("Например, EP")
+        self.input_release_type.setMaxLength(80)
+        self.input_release_type.hide()
+        release_row = QHBoxLayout()
+        release_row.setSpacing(8)
+        release_row.addWidget(self.combo_release_type)
+        release_row.addWidget(self.input_release_type, 1)
+        form.addWidget(self._field("Тип релиза", release_row))
+
         # Регион: RU / WW (исключающий выбор)
         region_row = QHBoxLayout()
         region_row.setSpacing(8)
@@ -320,6 +334,8 @@ class CreateAlbumOverlay(QWidget):
         self.input_title.textChanged.connect(self._sync_draft)
         self.input_year.textChanged.connect(self._sync_draft)
         self.combo_genre.editTextChanged.connect(self._sync_draft)
+        self.combo_release_type.currentTextChanged.connect(self._release_type_changed)
+        self.input_release_type.textChanged.connect(self._sync_draft)
         self._region_group.idClicked.connect(self._sync_draft)
         self.cover_card.cover_picked.connect(self._on_cover_picked)
         # Пользователь сам изменил автозаполненное поле — метка снятся
@@ -777,6 +793,7 @@ class CreateAlbumOverlay(QWidget):
             or self.draft.title
             or self.draft.year
             or self.draft.genre
+            or self.draft.release_type not in ("", RELEASE_ALBUM)
             or self.draft.artists
             or self.draft.tracks
             or self.draft.cover_path
@@ -846,6 +863,9 @@ class CreateAlbumOverlay(QWidget):
                 self.input_year.setText(data.year)
             if data.genre:
                 self.combo_genre.setEditText(data.genre)
+            release_type = getattr(data, "release_type", "")
+            if release_type:
+                self._set_release_type(release_type)
 
             self.setEnabled(False)
             # Обложка: скачиваем и показываем в карточке
@@ -997,10 +1017,28 @@ class CreateAlbumOverlay(QWidget):
             self._tip_overlay = AutofillTipOverlay(self)
         self._tip_overlay.open()
 
+    def _set_release_type(self, value: str) -> None:
+        value = release_type_label(value)
+        if not value:
+            self.combo_release_type.setCurrentIndex(-1)
+            self.input_release_type.clear()
+        elif value in (RELEASE_ALBUM, RELEASE_SINGLE):
+            self.combo_release_type.setCurrentText(value)
+            self.input_release_type.clear()
+        else:
+            self.combo_release_type.setCurrentText(RELEASE_OTHER)
+            self.input_release_type.setText(value if value != RELEASE_OTHER else "")
+
+    def _release_type_changed(self, value: str) -> None:
+        self.input_release_type.setVisible(value == RELEASE_OTHER)
+        self._sync_draft()
+
     def _sync_draft(self, *_args) -> None:
         self.draft.title = self.input_title.text().strip()
         self.draft.year = self.input_year.text()
         self.draft.genre = self.combo_genre.currentText().strip()
+        choice = self.combo_release_type.currentText()
+        self.draft.release_type = release_type_label(self.input_release_type.text()) if choice == RELEASE_OTHER else choice
         self.draft.region = "RU" if self.btn_ru.isChecked() else "WW"
         self._update_next_state()
         self._update_dup_warning()
@@ -1221,6 +1259,7 @@ class CreateAlbumOverlay(QWidget):
                 self.draft.title
                 and len(self.draft.year) == 4
                 and self.draft.region
+                and (self.combo_release_type.currentText() != RELEASE_OTHER or self.draft.release_type)
             )
         elif index == 1:
             ready = len(self.draft.artists) > 0
@@ -1262,8 +1301,10 @@ class CreateAlbumOverlay(QWidget):
             path = STORE.resolve(album.cover_path)
             if path is not None:
                 self.cover_card.set_photo_file(str(path))
+        self._set_release_type(album.release_type)
         self.draft = AlbumDraft(
             title=album.title,
+            release_type=album.release_type,
             year=album.year,
             genre=album.genre,
             region=album.region,
@@ -1315,6 +1356,8 @@ class CreateAlbumOverlay(QWidget):
         self.input_year.clear()
         self.combo_genre.setCurrentIndex(-1)
         self.combo_genre.lineEdit().clear()
+        self._set_release_type(RELEASE_ALBUM)
+        self.draft.release_type = RELEASE_ALBUM
         self.btn_ru.setChecked(True)
         self.cover_card.clear_photo()
 

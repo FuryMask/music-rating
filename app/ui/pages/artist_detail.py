@@ -6,6 +6,7 @@
     справа от него имя (крупно) и основной жанр приглушённым цветом —
     тот же принцип, что на странице альбома (фото + название +
     строка метаданных);
+  • под жанром — средняя оценка альбомов исполнителя;
   • ещё ниже — «Дискография»: карточки всех альбомов, где исполнитель
     указан АВТОРОМ или СОАВТОРОМ (artist_names). Фиты в треках чужих
     альбомов дискографию НЕ наполняют;
@@ -30,6 +31,7 @@ from PySide6.QtWidgets import (
 
 from app.models import Artist
 from app.store import STORE
+from app.theme import rating_color
 from app.ui.pages.album_detail import BackButton
 from app.ui.widgets import art_cache
 from app.ui.widgets.album_card import AlbumCard
@@ -112,6 +114,11 @@ class ArtistDetailPage(SmoothScrollArea):
         self.lbl_genre.setObjectName("detailMeta")
         text_col.addWidget(self.lbl_genre)
 
+        self.lbl_rating = QLabel(text_holder)
+        self.lbl_rating.setObjectName("detailRating")
+        self.lbl_rating.hide()
+        text_col.addWidget(self.lbl_rating)
+
         text_col.addStretch(1)
 
         info_row.addWidget(text_holder, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -165,6 +172,12 @@ class ArtistDetailPage(SmoothScrollArea):
         # Жанр: указанный при создании либо авто-подсчёт по альбомам
         self.lbl_genre.setText(STORE.artist_main_genre(artist.name) or "—")
 
+        average = STORE.artist_average_rating(artist.name)
+        if average is not None:
+            self.lbl_rating.setText(f"Средняя оценка: {average:.1f}")
+            self.lbl_rating.setStyleSheet(f"color: {rating_color(average)};")
+        self.lbl_rating.setVisible(average is not None)
+
         self._rebuild_discography()
         self.play_drop_animation()
 
@@ -172,7 +185,7 @@ class ArtistDetailPage(SmoothScrollArea):
         """Страница исполнителя открывается: содержимое падает сверху."""
         widgets: list[QWidget] = [
             self.btn_back, self.btn_edit, self.btn_delete, self.photo,
-            self.lbl_name, self.lbl_genre, self.lbl_discography,
+            self.lbl_name, self.lbl_genre, self.lbl_rating, self.lbl_discography,
         ]
         widgets.extend(
             self.grid.itemAt(i).widget() for i in range(self.grid.count())
