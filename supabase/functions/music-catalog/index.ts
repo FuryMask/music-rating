@@ -3,6 +3,8 @@ const SPOTIFY_ID = /^[A-Za-z0-9]{22}$/;
 const MAX_TRACK_PAGES = 10;
 const MAX_ARTIST_PHOTOS = 30;
 const MAX_GENIUS_SONGS = 20;
+const SPOTIFY_SEARCH_LIMIT = 10;
+const MAX_SPOTIFY_QUERY = 160;
 
 type Json = Record<string, any>;
 type SpotifyToken = { value: string; expiresAt: number };
@@ -90,19 +92,40 @@ async function inBatches<T>(values: T[], call: (value: T) => Promise<void>) {
   }
 }
 
-async function spotifyAlbum(id: string, signal: AbortSignal): Promise<Json> {
-  const token = await getSpotifyToken();
-  const configuredMarket = Deno.env.get("SPOTIFY_MARKET")?.trim().toUpperCase() ?? "";
-  const market = /^[A-Z]{2}$/.test(configuredMarket) ? configuredMarket : "US";
-  let album;
+function spotifyMarket(): string {
+  const configured = Deno.env.get("SPOTIFY_MARKET")?.trim().toUpperCase() ?? "";
+  return /^[A-Z]{2}$/.test(configured) ? configured : "US";
+}
+
+async function spotifyRequest(url: string, token: string, signal: AbortSignal): Promise<Json> {
   try {
-    album = await callProvider(`${SPOTIFY}/v1/albums/${id}?market=${market}`, token, signal);
+    return await callProvider(url, token, signal);
   } catch (error) {
     if (error instanceof CatalogFailure && error.code === "credentials_rejected" && spotifyToken?.value === token) {
       spotifyToken = undefined;
     }
     throw error;
   }
+}
+
+async function spotifySearch(query: string, signal: AbortSignal): Promise<Json> {
+  const params = new URLSearchParams({
+    q: query, type: "album", limit: String(SPOTIFY_SEARCH_LIMIT), market: spotifyMarket(),
+  });
+  const result = await spotifyRequest(`${SPOTIFY}/v1/search?${params}`, await getSpotifyToken(), signal);
+  if (!Array.isArray(result.albums?.items)) throw new CatalogFailure(502, "provider_unavailable");
+  const items = result.albums.items.slice(0, SPOTIFY_SEARCH_LIMIT).filter(Boolean).map(
+    ({ id, name, release_date, album_type, artists }) => ({
+      id, name, release_date, album_type,
+      artists: Array.isArray(artists) ? artists.filter(Boolean).map(({ name }) => ({ name })) : [],
+    }),
+  );
+  return { albums: { items } };
+}
+
+async function spotifyAlbum(id: string, signal: AbortSignal): Promise<Json> {
+  const token = await getSpotifyToken();
+  const album = await spotifyRequest(`${SPOTIFY}/v1/albums/${id}?market=${spotifyMarket()}`, token, signal);
   const tracks = [...(album.tracks?.items ?? [])].filter(Boolean);
   let next = album.tracks?.next;
   for (let page = 1; typeof next === "string" && page < MAX_TRACK_PAGES; page++) {
@@ -157,13 +180,17 @@ export async function handleRequest(request: Request): Promise<Response> {
     if (body.length > 2048) return json({ code: "invalid_request" }, 400);
     const input = JSON.parse(body);
     const spotify = input?.action === "spotify-album" && typeof input.id === "string" && SPOTIFY_ID.test(input.id);
+    const query = typeof input?.query === "string" ? input.query.trim() : "";
+    const search = input?.action === "spotify-search" && query.length >= 1 && query.length <= MAX_SPOTIFY_QUERY;
     const genius = input?.action === "genius-songs" && Array.isArray(input.ids) &&
       input.ids.length >= 1 && input.ids.length <= MAX_GENIUS_SONGS &&
       input.ids.every((id: number) => Number.isSafeInteger(id) && id > 0);
-    if (!spotify && !genius) return json({ code: "invalid_request" }, 400);
+    if (!spotify && !search && !genius) return json({ code: "invalid_request" }, 400);
     const signal = AbortSignal.timeout(18000);
     await requireMember(request.headers.get("Authorization"), signal);
-    return json(spotify ? await spotifyAlbum(input.id, signal) : await geniusSongs(input.ids, signal));
+    if (spotify) return json(await spotifyAlbum(input.id, signal));
+    if (search) return json(await spotifySearch(query, signal));
+    return json(await geniusSongs(input.ids, signal));
   } catch (error) {
     if (error instanceof CatalogFailure) return json({ code: error.code }, error.status);
     if (error instanceof SyntaxError) return json({ code: "invalid_request" }, 400);

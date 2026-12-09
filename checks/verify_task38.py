@@ -44,7 +44,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -96,6 +96,8 @@ bf.ArtBackfiller = _StubBackfiller
 FAKE_COVER = b"\x89PNG-fake-yandex-cover-bytes"
 API_HITS: list[str] = []       # пути всех запросов к API
 LAST_CLIENT: list[str] = []    # заголовки X-Yandex-Music-Client
+SEARCH_QUERY = "Кино & Группа крови"
+SEARCH_HITS: list[dict] = []
 
 
 def _artist(entry_id: int, name: str) -> dict:
@@ -187,7 +189,31 @@ class _MockHandler(BaseHTTPRequestHandler):
         }}]})
 
     def do_GET(self) -> None:
-        path = urlparse(self.path).path
+        request = urlparse(self.path)
+        path = request.path
+        if path == "/search":
+            params = parse_qs(request.query)
+            SEARCH_HITS.append(params)
+            if params.get("text") == ["Недоступный запрос"]:
+                self._send_json({"error": {"name": "unavailable for legal reasons"}}, 451)
+            elif params.get("text") == ["К"]:
+                self._send_json({"result": {"albums": {"results": [
+                    {"id": 700, "title": "Пластинка", "artists": [_artist(8, "Роберт")]},
+                    {"id": 701, "title": "Ночь — Коллекция", "artists": [_artist(8, "Роберт")]},
+                    {"id": 702, "title": "Группа крови", "artists": [_artist(1306, "Кино")]},
+                ]}}})
+            elif params == {"text": [SEARCH_QUERY], "type": ["album"], "page": ["0"]}:
+                self._send_json({"result": {"albums": {"results": [
+                    {"id": 130644, "title": "Группа крови", "artists": [_artist(1306, "Кино")],
+                     "type": "album", "year": 1988},
+                    {"id": 555, "title": "Ночь", "version": "Deluxe Edition", "artists": [_artist(1306, "Кино")],
+                     "type": "album", "year": 2020},
+                    {"id": 111, "title": "Подкаст", "type": "podcast"},
+                    {"id": "invalid", "title": "Некорректный ID"},
+                ]}}})
+            else:
+                self._send_json({"result": {}})
+            return
         if path.startswith("/albums/") and path.endswith("/with-tracks"):
             API_HITS.append(path)
             LAST_CLIENT.append(
@@ -279,7 +305,7 @@ def _error_of(text: str) -> str:
 
 
 # --- Данные: аккаунт (после стирания data/ — демо-библиотека) -------------
-from app.models import AlbumDraft, ArtistDraft, TrackDraft
+from app.models import AlbumDraft, ArtistDraft
 from app.store import STORE
 from checks.fixtures.library import populate_library
 
@@ -479,6 +505,9 @@ check("запросы шли к /albums/<id>/with-tracks",
 
 # ============================================================
 print("--- 8. Диалог: ссылка Яндекс Музыки → заполненный мастер ---")
+robert = STORE.add_artist("Роберт", genre="Рок")
+assert robert is not None
+artist_rows = STORE._conn.execute("SELECT name, photo_path FROM artists").fetchall()
 win.open_create_choice()
 QTest.qWait(150)
 choice = win._choice_overlay
@@ -501,7 +530,7 @@ check("жанр заполнен (Рок)", wizard.combo_genre.currentText() == 
 check("новые жанры доступны в списке",
       all(wizard.combo_genre.findText(genre) >= 0 for genre in ("Рэп", "Рейдж", "Плаггнби", "Дрилл")))
 check("source_id в черновике", wizard.draft.source_id == "yandex:130644")
-check("исполнители альбома созданы",
+check("исполнитель альбома заполнен в черновике",
       [a.name for a in wizard.draft.artists] == ["Кино"])
 check("треки заполнены (8)", len(wizard.draft.tracks) == 8)
 check("исполнитель трека 4: Кино + Роберт",
@@ -509,28 +538,65 @@ check("исполнитель трека 4: Кино + Роберт",
 check("обложка скачалась с мока",
       wizard.draft.cover_path is not None
       and (APP / wizard.draft.cover_path).exists())
-check("портрет связан с артистом отдельно от обложки",
-      STORE.find_artist("Кино").photo_path
-      and STORE.find_artist("Кино").photo_path != wizard.draft.cover_path)
+kino_preview = wizard.draft.artists[0].photo_path
+check("портрет доступен в черновике отдельно от обложки",
+      kino_preview is not None and kino_preview != wizard.draft.cover_path)
+check("автозаполнение не сохраняет исполнителей альбома или треков",
+      STORE.find_artist("Кино") is None and STORE.find_artist("Гость") is None)
+check("автозаполнение не меняет фото существующего исполнителя",
+      wizard.draft.tracks[3].artists[1].photo_path is not None and robert.photo_path is None)
+
+wizard._warn_overlay.btn_ok.click()
+wizard._tip_overlay.btn_ok.click()
+wizard.btn_cancel.click()
+check("мастер спрашивает подтверждение отмены", wizard._exit_overlay.isVisible())
+wizard._exit_overlay.btn_exit.click()
+check("отмена оставляет локальную базу без изменений",
+      not wizard.isVisible()
+      and STORE.find_album_by_source("yandex:130644") is None
+      and STORE._conn.execute("SELECT name, photo_path FROM artists").fetchall() == artist_rows
+      and STORE.find_artist("Кино") is None and robert.photo_path is None)
+
+# ============================================================
+print("--- 9. Подтверждение импорта и защита от дубля ---")
+choice.open()
+QTest.qWait(120)
+choice.input_link.setText("https://music.yandex.ru/album/130644")
+choice._try_load()
+wizard._warn_overlay.btn_ok.click()
+wizard._tip_overlay.btn_ok.click()
+wizard.btn_next.click()
+wizard.btn_next.click()
+wizard.open_track_dialog()
+track_dialog = wizard._track_overlay
+track_dialog._add_existing("Гость")
+check("импортированный гость доступен при добавлении трека в этом же мастере",
+      [artist.name for artist in track_dialog._track_artists] == ["Кино", "Гость"]
+      and STORE.find_artist("Гость") is None)
+track_dialog.close()
+wizard._remove_track(wizard.draft.tracks[6])
+wizard.btn_next.click()
+created = STORE.find_album_by_source("yandex:130644")
+check("по кнопке «Создать» альбом сохранён", created is not None and not wizard.isVisible())
+assert created is not None
+kino = STORE.find_artist("Кино")
 guest = STORE.find_artist("Гость")
+check("после подтверждения сохранены автор альбома и гость из трека",
+      kino is not None and guest is not None and STORE.find_artist("Гость 2") is None)
+assert kino is not None and guest is not None
+check("портреты сохранены вместе с альбомом",
+      kino.photo_path and kino.photo_path != created.cover_path
+      and robert.photo_path and robert.genre == "Рок"
+      and STORE.resolve(kino.photo_path).is_file()
+      and STORE._conn.execute("SELECT photo_path FROM artists WHERE name = ?", ("Кино",)).fetchone()[0] == kino.photo_path)
 fallback_album = STORE.add_album(AlbumDraft(
-    title="Релиз гостя", source_id="yandex:42", cover_path=wizard.draft.cover_path,
+    title="Релиз гостя", source_id="yandex:42", cover_path=created.cover_path,
     artists=[ArtistDraft(name=guest.name, existing=True)],
 ))
 check("у артиста без портрета не подставляется обложка Яндекс Музыки",
       guest.photo_path is None and STORE.artist_avatar_path(guest) is None)
 STORE.delete_album(fallback_album)
-
-# ============================================================
-print("--- 9. Защита от повторной загрузки ---")
-created = STORE.add_album(AlbumDraft(
-    title="Группа крови", year="1988", genre="Рок",
-    source_id="yandex:130644",
-    tracks=[TrackDraft(title="Группа крови",
-                       artists=[ArtistDraft(name="Кино")])],
-))
-check("альбом с source_id создан",
-      STORE.find_album_by_source("yandex:130644") is created)
+win._after_create_overlay.close_overlay()
 choice.open()
 QTest.qWait(120)
 win.toasts.clear()
@@ -555,6 +621,53 @@ check("иконка-логотип видима", page.source_icon.isVisible())
 pixmap = page.source_icon.pixmap()
 check("пиксмап логотипа ненулевой", pixmap is not None and not pixmap.isNull())
 page.grab().save("/tmp/yandex_source.png")
+
+# ============================================================
+print("--- 11. Поиск релизов Яндекс Музыки ---")
+wizard.close()
+win.open_create_choice()
+QTest.qWait(150)
+choice.btn_yandex.click()
+check("выбран каталог Яндекс Музыки", choice.lbl_search_title.text() == "Поиск в Яндекс Музыке")
+check("пустой запрос не отправляется", not choice.btn_search.isEnabled())
+choice.input_search_query.setText("К")
+choice.btn_search.click()
+check("короткий запрос учитывает имя артиста и фильтрует совпадения внутри слова",
+      [choice.search_results.item(i).text().splitlines()[0]
+       for i in range(choice.search_results.count())] == ["Группа крови", "Ночь — Коллекция"])
+choice.input_search_query.setText("Несуществующее название")
+choice.btn_search.click()
+check("пустая выдача показана явно",
+      choice.search_results.count() == 0 and choice.lbl_search_status.text() == "Ничего не найдено.")
+choice.input_search_query.setText("Недоступный запрос")
+choice.btn_search.click()
+check("географическое ограничение показано как ошибка",
+      choice.isVisible() and choice.input_search_query.isEnabled()
+      and any("страны" in item.text for item in win.toasts.active))
+choice.input_search_query.setText(SEARCH_QUERY)
+choice.btn_search.click()
+check("кириллица и специальные символы доходят в параметре запроса",
+      SEARCH_HITS[-1] == {"text": [SEARCH_QUERY], "type": ["album"], "page": ["0"]})
+check("выдача исключает подкасты и записи с неверным ID", choice.search_results.count() == 2)
+choice.search_results.setCurrentRow(0)
+check("загруженный релиз отмечен и повторный импорт отключён",
+      "В медиатеке" in choice.search_results.currentItem().text() and not choice.btn_search_load.isEnabled())
+choice.search_results.setCurrentRow(1)
+check("в списке видны название издания, исполнитель и год",
+      "Ночь (Deluxe Edition)" in choice.search_results.currentItem().text()
+      and "Кино · 2020" in choice.search_results.currentItem().text())
+choice.btn_search_load.click()
+check("выбранная запись открыла тот же мастер импорта",
+      not choice.isVisible() and wizard.isVisible()
+      and wizard.input_title.text() == "Ночь (Deluxe Edition)"
+      and wizard.draft.source_id == "yandex:555" and len(wizard.draft.tracks) == 1)
+wizard._warn_overlay.btn_ok.click()
+wizard._tip_overlay.btn_ok.click()
+wizard.btn_cancel.click()
+wizard._exit_overlay.btn_exit.click()
+check("отмена после выбора из поиска сохраняет прежнюю библиотеку",
+      not wizard.isVisible() and STORE.find_album_by_source("yandex:555") is None
+      and STORE.find_artist("Кино") is kino)
 
 # ============================================================
 QTest.qWait(100)

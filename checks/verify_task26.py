@@ -22,7 +22,8 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
@@ -32,6 +33,7 @@ if os.environ.get("MUSICRATING_CHECK_ROOT") != str(HERE):
 os.environ["MUSICRATING_SPOTIFY_API"] = ""       # заполним после старта сервера
 os.environ["MUSICRATING_SPOTIFY_TOKEN_URL"] = ""
 
+from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
@@ -39,6 +41,7 @@ app = QApplication([])
 
 from app.models import AlbumDraft  # noqa: E402
 from app.services import deezer, spotify  # noqa: E402
+from app.services.music_catalog import CatalogError  # noqa: E402
 from app.store import STORE  # noqa: E402
 from checks.fixtures.library import populate_library
 
@@ -65,6 +68,15 @@ def check(cond: bool, name: str) -> None:
 PORT = 8975
 TOKEN = "TESTTOKEN"
 GOOD_BASIC = None
+SEARCH_QUERY = "Кино & artist:Цой"
+SEARCH_ALBUM = "A" * 22
+SEARCH_SINGLE = "B" * 22
+SEARCH_ITEMS = [
+    {"id": SEARCH_ALBUM, "name": "Альбом из поиска", "release_date": "2025-11-12",
+     "artists": [{"name": "Кино"}], "album_type": "album"},
+    {"id": SEARCH_SINGLE, "name": "Сингл из поиска", "release_date": "2026",
+     "artists": [{"name": "Цой"}], "album_type": "single"},
+]
 
 
 class FakeHandler(BaseHTTPRequestHandler):
@@ -89,7 +101,17 @@ class FakeHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):  # noqa: N802
-        path = urlparse(self.path).path
+        request = urlparse(self.path)
+        path = request.path
+        if path == "/v1/search":
+            if self.headers.get("Authorization") != f"Bearer {TOKEN}":
+                return self._json({"error": {"status": 401, "message": "No token"}}, 401)
+            params = parse_qs(request.query)
+            if params.get("q") == ["К"]:
+                return self._json({"albums": {"items": list(reversed(SEARCH_ITEMS))}})
+            if params == {"q": [SEARCH_QUERY], "type": ["album"], "limit": ["10"]}:
+                return self._json({"albums": {"items": [None, {"id": "invalid"}, *SEARCH_ITEMS]}})
+            return self._json({"albums": {"items": []}})
         if path.startswith("/img/"):
             return self._img()
         if path.startswith("/v1/albums/"):
@@ -97,6 +119,8 @@ class FakeHandler(BaseHTTPRequestHandler):
                 return self._json(
                     {"error": {"status": 401, "message": "No token"}}, 401)
             album_id = path.split("/v1/albums/")[1].strip("/")
+            if album_id == SEARCH_ALBUM:
+                return self._json({**SEARCH_ITEMS[0], "tracks": {"items": [{"name": "Найденный трек"}]}})
             if album_id == "ALBUM1":
                 return self._json({
                     "name": "Тестовый альбом",
@@ -373,24 +397,23 @@ def last_toast():
     return active[0] if active else None
 
 
-# 5.1 Ссылка Spotify без ключей (env убраны) → страница ключей
+# Spotify without credentials or a cloud session shows the sign-in message.
 os.environ.pop("MUSICRATING_SPOTIFY_CLIENT_ID", None)
 os.environ.pop("MUSICRATING_SPOTIFY_CLIENT_SECRET", None)
 spotify.invalidate_token()
 overlay.open()
+overlay._choose_auto()
 overlay.input_link.setText("https://open.spotify.com/album/ALBUM1?si=x")
 overlay._try_load()
-check(overlay.pages.currentIndex() == 2,
-      "окно: ссылка Spotify без ключей → страница ключей")
-check(not overlay.lbl_status.isVisible(), "окно: статус загрузки скрыт")
-check(overlay.btn_keys_save.isEnabled() is False,
-      "окно: «Сохранить и загрузить» неактивна при пустых полях")
+check(overlay.pages.currentIndex() == 1 and overlay.pages.count() == 3,
+      "Spotify stays on the link page without a credentials form")
+check(last_toast() is not None and "Music Rating" in last_toast().text,
+      "Spotify shows a sign-in message when no access is configured")
 
-# 5.2 Сохранение ключей → автозагрузка
-overlay.input_client_id.setText(CLIENT_ID)
-overlay.input_client_secret.setText(CLIENT_SECRET)
-overlay._save_keys_and_load()
-check(len(results) == 1, "окно: после сохранения ключей альбом загрузился")
+# A credential file configured outside the dialog is still readable.
+spotify.save_credentials(CLIENT_ID, CLIENT_SECRET)
+overlay._try_load()
+check(len(results) == 1, "окно: альбом загружается с заранее сохранёнными ключами")
 if results:
     loaded = results[0]
     check(type(loaded).__name__ == "SpotifyAlbum", "окно: сигнал несёт SpotifyAlbum")
@@ -415,17 +438,13 @@ os.environ.pop("MUSICRATING_SPOTIFY_CLIENT_ID", None)
 os.environ.pop("MUSICRATING_SPOTIFY_CLIENT_SECRET", None)
 spotify.invalidate_token()
 overlay.open()
+overlay._choose_auto()
 overlay.input_link.setText("open.spotify.com/album/ALBUM1")
 overlay._try_load()
-check(overlay.pages.currentIndex() == 2, "окно: неверные ключи → страница ключей")
+check(overlay.pages.currentIndex() == 1, "окно: ошибка Spotify сохраняет страницу ссылки")
 _t = last_toast()
 check(_t is not None and _t.text == spotify.BAD_CREDENTIALS_MSG,
       "окно: текст invalid_client показан тостом (Task 31)")
-check(overlay.input_client_id.text() == "bad",
-      "окно: неверные ключи подставлены для правки")
-overlay.handle_escape()
-check(overlay.pages.currentIndex() == 1,
-      "окно: Esc со страницы ключей → назад к ссылке")
 
 # 5.5 Deezer-ссылка через диспетчеризацию
 os.environ["MUSICRATING_SPOTIFY_CLIENT_ID"] = CLIENT_ID
@@ -480,7 +499,7 @@ check(master.input_title.text() == "Тестовый альбом", "масте�
 check(master.input_year.text() == "1999", "мастер: год")
 check(len(master.draft.tracks) == 2, "мастер: треки заполнены")
 check(len(master.draft.artists) == 1,
-      "мастер: исполнители альбома в черновике (фит — в базе, в треках)")
+      "мастер: исполнитель альбома в черновике")
 check(master.draft.source_id == "spotify:ALBUM1", "мастер: source_id черновика")
 check(master.badge_title.property("mark") == "ok", "мастер: жёлтая метка названия")
 check(master.badge_region.property("mark") == "bad", "мастер: красная метка региона")
@@ -513,6 +532,84 @@ page.set_album(stored_album)
 check(page.lbl_source.text() == "Создано вручную"
       and not page.source_icon.isVisible(),
       "страница: ручной альбом — без лого")
+
+# Поиск Spotify с локальными ключами, облаком и переходом в мастер.
+overlay.open()
+overlay.btn_spotify.click()
+check(not overlay.btn_search.isEnabled(), "поиск: пустой запрос не отправляется")
+overlay.input_search_query.setText("К")
+overlay.btn_search.click()
+check(overlay.search_results.count() == 1
+      and overlay.search_results.item(0).text().startswith("Альбом из поиска"),
+      "поиск: короткий запрос совпадает с началом имени артиста")
+overlay.input_search_query.setText("Неизвестный альбом")
+overlay.btn_search.click()
+check(overlay.lbl_search_status.text() == "Ничего не найдено."
+      and not overlay.btn_search_load.isEnabled(), "поиск: состояние пустой выдачи")
+STORE.add_album(AlbumDraft(title="Сингл из поиска", source_id=f"spotify:{SEARCH_SINGLE}"))
+overlay.input_search_query.setText(SEARCH_QUERY)
+overlay.btn_search.click()
+check(overlay.search_results.count() == 2, "поиск: локальный поиск кодирует запрос и пропускает мусорные строки")
+
+overlay.search_results.setCurrentRow(1)
+duplicate = overlay.search_results.currentItem()
+check(duplicate is not None and "В медиатеке" in duplicate.text() and not overlay.btn_search_load.isEnabled(),
+      "поиск: повторный импорт отключён")
+overlay.search_results.setCurrentRow(0)
+overlay.btn_search_load.click()
+check(len(results) == 4 and results[-1].album_id == f"spotify:{SEARCH_ALBUM}"
+      and results[-1].tracks[0].title == "Найденный трек", "поиск: выбранный релиз передаётся мастеру")
+master.reset()
+master.apply_auto_fill(results[-1])
+check(master.draft.source_id == f"spotify:{SEARCH_ALBUM}" and master.input_title.text() == "Альбом из поиска",
+      "поиск: мастер заполняется данными выбранного релиза")
+
+class SearchCatalog:
+    def __init__(self) -> None:
+        self.calls = []
+        self.fail_search = False
+
+    def available(self) -> bool:
+        return True
+
+    def request(self, action, **params):
+        self.calls.append((action, params))
+        if action == "spotify-search":
+            if self.fail_search:
+                raise CatalogError("Мок недоступен")
+            return {"albums": {"items": SEARCH_ITEMS}}
+        return {"album": {**SEARCH_ITEMS[0], "tracks": {"items": [{"name": "Облачный трек"}]}}}
+
+catalog = SearchCatalog()
+cloud = CreateChoiceOverlay(holder, catalog=catalog)
+cloud.album_loaded.connect(results.append)
+with patch.object(spotify, "load_credentials", return_value=None):
+    cloud.open()
+    cloud.btn_spotify.click()
+    cloud.input_search_query.setText(SEARCH_QUERY)
+    QTest.keyClick(cloud.input_search_query, Qt.Key.Key_Return)
+    cloud.search_results.setCurrentRow(0)
+    cloud.btn_search_load.click()
+check(catalog.calls == [("spotify-search", {"query": SEARCH_QUERY}), ("spotify-album", {"id": SEARCH_ALBUM})]
+      and results[-1].tracks[0].title == "Облачный трек", "поиск: облачные поиск и импорт работают без локальных ключей")
+catalog.fail_search = True
+cloud.open()
+cloud.btn_spotify.click()
+cloud.input_search_query.setText(SEARCH_QUERY)
+cloud.btn_search.click()
+check(cloud.search_results.count() == 2, "поиск: локальные ключи подхватываются при отказе облака")
+cloud.close_overlay()
+
+sign_in_requests = []
+cloud.cloud_sign_in_requested.connect(lambda: sign_in_requests.append(True))
+with patch.object(spotify, "load_credentials", return_value=None), patch.object(catalog, "available", return_value=False):
+    cloud.open()
+    cloud.btn_spotify.click()
+    cloud.input_search_query.setText(SEARCH_QUERY)
+    cloud.btn_search.click()
+    check(sign_in_requests == [True] and cloud.input_search_query.text() == SEARCH_QUERY,
+          "Spotify requests cloud sign-in and keeps the search query")
+cloud.close_overlay()
 
 # ---------------------------------------------------------------------------
 # Итог

@@ -349,66 +349,23 @@ if results:
 check(not overlay.isVisible() or not overlay.card.isVisible(),
       "окно: после загрузки карточка скрыта")
 
-# 4.2 Ссылка Spotify без ключей (файл стёрт) → страница ключей
+# An unavailable Spotify connection leaves the link ready to retry.
 CREDS_FILE.unlink(missing_ok=True)
 spotify.invalidate_token()
 overlay.open()
 overlay._choose_auto()
 overlay.input_link.setText("https://open.spotify.com/album/ALBUM1")
 overlay._try_load()
-check(overlay.pages.currentIndex() == 2,
-      "окно: ссылка Spotify без ключей → страница ключей")
-check(overlay.input_client_id.text() == ""
-      and overlay.input_client_secret.text() == ""
-      and overlay.input_proxy.text() == "",
-      "окно: без ключей все поля пусты")
-check(overlay.btn_keys_save.isEnabled() is False,
-      "окно: «Сохранить и загрузить» неактивна при пустых полях")
-overlay.handle_escape()
-check(overlay.pages.currentIndex() == 1,
-      "окно: Esc со страницы ключей → назад к ссылке")
-
-# 4.3 Ключи и прокси из файла подставляются для правки
-spotify.save_credentials("id-2", "sec-2", "socks5://1.2.3.4:1080")
-overlay.open()
-overlay._choose_auto()
-overlay.input_link.setText("https://open.spotify.com/album/ALBUM1")
+check(overlay.pages.currentIndex() == 1 and overlay.pages.count() == 3,
+      "Spotify stays on the link page without a credentials form")
+check(last_toast() is not None and "Music Rating" in last_toast().text,
+      "Spotify shows a sign-in message when no access is configured")
+spotify.save_credentials("new-id", "new-sec", "socks5://127.0.0.1:9")
+spotify.apply_proxy(spotify.load_proxy())
 overlay._try_load()
-check(overlay.pages.currentIndex() == 2,
-      "окно: повторная ссылка Spotify → страница ключей")
-check(overlay.input_proxy.text() == "socks5://1.2.3.4:1080",
-      "окно: сохранённый прокси подставлен в поле")
-check(overlay.input_client_id.text() == "id-2"
-      and overlay.input_client_secret.text() == "sec-2",
-      "окно: сохранённые ключи подставлены")
-
-# 4.4 Невалидный прокси не сохраняется
-overlay.input_client_id.setText("new-id")
-overlay.input_client_secret.setText("new-sec")
-overlay.input_proxy.setText("ftp://broken")
-overlay._save_keys_and_load()
 _t = last_toast()
-check(_t is not None and "socks5" in _t.text,
-      "окно: невалидный прокси — тост на странице ключей")
-check(json.loads(CREDS_FILE.read_text(encoding="utf-8"))["client_id"] == "id-2",
-      "окно: невалидный прокси — файл ключей не перезаписан")
-
-# 4.5 Сохранение ключей + прокси → автозагрузка → Spotify недоступен
-# (токен ходит на мёртвый порт; прокси 127.0.0.1:9 — отказ мгновенный)
-overlay.input_client_id.setText("new-id")
-overlay.input_client_secret.setText("new-sec")
-overlay.input_proxy.setText("socks5://127.0.0.1:9")
-overlay._save_keys_and_load()
-saved = json.loads(CREDS_FILE.read_text(encoding="utf-8"))
-check(saved.get("client_id") == "new-id" and "client_secret" not in saved
-      and bool(saved.get("client_secret_dpapi")) and saved.get("proxy") == "socks5://127.0.0.1:9",
-      "окно: ключи и прокси сохранены вместе")
-check(spotify._manager().proxy().hostName() == "127.0.0.1",
-      "окно: прокси применён к менеджеру Spotify")
-_t = last_toast()
-check(overlay.pages.currentIndex() == 2
-      and _t is not None and _t.text in spotify.CONNECTION_MESSAGES,
-      "окно: Spotify недоступен → страница ключей + тост с ошибкой")
+check(overlay.pages.currentIndex() == 1 and _t is not None and _t.text in spotify.CONNECTION_MESSAGES,
+      "A Spotify connection error leaves the link page open")
 
 # 4.6 Неизвестный хост → общая красная подсказка
 overlay.open()
@@ -455,8 +412,8 @@ check(master.draft.source_id == f"ytmusic:{OLAK}", "мастер: source_id че
 check(master.badge_title.property("mark") == "ok", "мастер: жёлтая метка названия")
 check(master.badge_region.property("mark") == "bad", "мастер: красная метка региона")
 check(master._auto_filled is True, "мастер: флаг автозаполнения")
-check(any(a.name == "Pink Floyd" for a in STORE.artists),
-      "мастер: исполнитель попал в базу")
+check(STORE.find_artist("Pink Floyd") is None,
+      "мастер: исполнитель останется в черновике до подтверждения")
 
 # ---------------------------------------------------------------------------
 # 6. Строка источника на странице альбома

@@ -99,12 +99,18 @@ for tab in (1, 3):
     buttons = profile.tab_content.currentWidget().findChildren(HoverButton)
     button = next(item for item in buttons if item.text() == "Итоги года")
     button.click()
-    years = {action.text(): action for action in profile._recap_menu.actions() if action.text().isdigit()}
+    menu = profile._recap_menu
+    years = {action.text(): action for action in menu.actions() if action.text().isdigit()}
     assert set(years) == {"2025"}
+    image = menu.grab().toImage()
+    assert not image.isNull()
+    assert all(image.pixelColor(x, y).alpha() == 0
+               for x in (0, image.width() - 1) for y in (0, image.height() - 1))
+    assert image.pixelColor(image.width() // 2, image.height() // 2).alpha() == 255
     if tab == 1:
-        profile._recap_menu.close()
+        menu.close()
     else:
-        years["2025"].trigger()
+        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(years["2025"]).center())
 assert screen.isVisible() and screen.part_indicator.text() == "1/2" and screen.recap.year == 2025
 assert screen._comparison(1, 0) == ""
 assert screen.recap.personal is not None

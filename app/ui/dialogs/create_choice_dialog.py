@@ -1,58 +1,13 @@
-"""Окно «Создание альбома»: выбор способа или ссылка на Deezer/Spotify/YouTube Music/Genius/Яндекс Музыку.
+"""Выбор ручного создания альбома, импорта по ссылке или поиска в каталоге."""
 
-Открывается по «+» в сайдбаре вместо мастера. Устроено как диалог
-трека (см. dialogs/track_dialog.py):
-  • фон оверлея — РАЗМЫТЫЙ снимок главного окна (grab + blur);
-  • карточка (#dialogCard) поднимается из низа с проявлением;
-  • внутри карточки QStackedWidget из трёх страниц:
-      0 — «Создать вручную» / «Создать автоматически» (кнопки
-          фиксированной ширины, по центру) / «Отмена»;
-      1 — ввод ссылки на альбом Deezer, Spotify, YouTube Music,
-          Genius или Яндекс Музыки + «Загрузить». Провайдер
-          определяется по адресу (deezer.com / spotify / youtube /
-          genius.com / music.yandex.*);
-      2 — ключи Spotify (Client ID / Client Secret) + прокси:
-          открывается, когда вставлена ссылка Spotify, а ключей
-          ещё нет, Spotify их отверг или НЕ ОТВЕЧАЕТ (блокировка
-          провайдера — тогда в поле прокси вводится адрес
-          proxy/VPN, через который Spotify доступен). Ключи и
-          прокси хранятся ТОЛЬКО на этом компьютере
-          (data/spotify_credentials.json, в архив проекта файл
-          не попадает); после сохранения загрузка повторяется
-          сама. Прокси касается ТОЛЬКО Spotify — Deezer,
-          YouTube Music, Genius и Яндекс Музыка всегда ходят
-          напрямую;
-  • если ссылка не на альбом (или сети нет) — красная подсказка
-    под полем;
-  • если альбом по этой ссылке УЖЕ создавали (ссылка запоминается
-    за альбомом по id источника: у Deezer — число, у Spotify —
-    «spotify:<id>») — жёлтое сообщение «Кажется, этот альбом уже
-    создан»: окно не закрывается, загрузить альбом второй раз
-    нельзя;
-  • при удачной загрузке — сигнал album_loaded(данные альбома): главное
-    окно прячет это окно, открывает мастер с заполненными данными
-    и предупреждением (см. dialogs/autofill_warning_dialog.py).
-
-Esc: со страницы ключей и ссылки — назад (ключи → ссылка → выбор),
-с выбора — закрыть окно.
-Во время загрузки поле и кнопки заблокированы, Esc игнорируется.
-
-Ошибки («ссылка не распознана», «альбом уже создан», проблемы
-ключей/прокси) — всплывающие тосты сверху по центру главного окна
-(Task 31, см. widgets/toast.py); надпись хода загрузки («Загрузка
-альбома с Deezer…») остаётся под полем — это индикатор процесса,
-а не уведомление.
-
-Кнопки нижнего ряда («Отмена», «← Назад», «Загрузить») смещены
-влево и вверх от краёв карточки: при ховер-росте (+10 %) они
-не должны «пропадать» на её невидимых границах.
-"""
+from operator import itemgetter
 
 from PySide6.QtCore import (
     QEasingCurve,
     QParallelAnimationGroup,
     QPropertyAnimation,
     QPoint,
+    QSize,
     Qt,
     QUrl,
     Signal,
@@ -69,25 +24,32 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from app.models import AlbumSearchResult, release_type_label
 from app.services import deezer, genius, spotify, ytmusic, yandex_music
 from app.services.deezer import DeezerAlbum, DeezerError
 from app.services.genius import GeniusAlbum, GeniusError
 from app.services.music_catalog import CatalogError, MusicCatalog
+from app.services.search import NO_MATCH, SHORT_QUERY_LENGTH, match_rank, normalize_search
 from app.services.spotify import SpotifyAlbum, SpotifyError
 from app.services.yandex_music import YandexMusicAlbum, YandexMusicError
 from app.services.ytmusic import YTMusicAlbum, YTMusicError
 from app.store import STORE
 from app.ui.widgets.hoverable import HoverButton
+from app.ui.widgets.scroll_bar import install_slim_scrollbars
 from app.ui.widgets.toast import KIND_ERROR, notify
 from app.ui.dialogs.exit_confirm_dialog import _make_blurred
 
-CARD_SIZE = (460, 380)   # карточка выбора/ссылки/ключей (третья строка — прокси)
+CARD_SIZE = (460, 380)
 CHOICE_BUTTON_WIDTH = 280  # кнопки выбора — фиксированной ширины по центру
+SEARCH_PAGE = 2
+SEARCH_TITLES = {"spotify": "Поиск в Spotify", "yandex": "Поиск в Яндекс Музыке"}
 RISE_MS = 320            # подъём с низа + проявление
 BLUR_RADIUS = 26         # сила блюра фона (как в диалоге трека)
 
@@ -128,7 +90,7 @@ def detect_provider(link: str) -> str:
 
 
 class CreateChoiceOverlay(QWidget):
-    """Оверлей «как создать альбом»: вручную или по ссылке."""
+    """Выбор создания вручную, импорта по ссылке или поиска в каталоге."""
 
     manual_requested = Signal()       # «Создать вручную»
     album_loaded = Signal(object)     # данные альбома — загрузка удалась
@@ -141,6 +103,7 @@ class CreateChoiceOverlay(QWidget):
         self._bg: QPixmap | None = None
         self._loading = False
         self._dup_link: str | None = None  # ссылка уже созданного альбома
+        self._search_provider = "spotify"
 
         self.card = QWidget(self)
         self.card.setObjectName("dialogCard")
@@ -159,7 +122,7 @@ class CreateChoiceOverlay(QWidget):
         card_v.addWidget(self.pages)
         self.pages.addWidget(self._make_choice_page())
         self.pages.addWidget(self._make_link_page())
-        self.pages.addWidget(self._make_keys_page())
+        self.pages.addWidget(self._make_search_page())
 
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self).activated.connect(
             self.handle_escape
@@ -172,7 +135,7 @@ class CreateChoiceOverlay(QWidget):
         page = QWidget(self.card)
         v = QVBoxLayout(page)
         v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(14)
+        v.setSpacing(10)
 
         title = QLabel("Создание альбома", page)
         title.setObjectName("dialogTitle")
@@ -198,6 +161,18 @@ class CreateChoiceOverlay(QWidget):
         self.btn_auto.setFixedWidth(CHOICE_BUTTON_WIDTH)
         self.btn_auto.clicked.connect(self._choose_auto)
         v.addWidget(self.btn_auto, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        self.btn_spotify = HoverButton("Найти в Spotify", page)
+        self.btn_spotify.setObjectName("choiceButton")
+        self.btn_spotify.setFixedWidth(CHOICE_BUTTON_WIDTH)
+        self.btn_spotify.clicked.connect(lambda: self._choose_search("spotify"))
+        v.addWidget(self.btn_spotify, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        self.btn_yandex = HoverButton("Найти в Яндекс Музыке", page)
+        self.btn_yandex.setObjectName("choiceButton")
+        self.btn_yandex.setFixedWidth(CHOICE_BUTTON_WIDTH)
+        self.btn_yandex.clicked.connect(lambda: self._choose_search("yandex"))
+        v.addWidget(self.btn_yandex, 0, Qt.AlignmentFlag.AlignHCenter)
 
         v.addStretch(1)
 
@@ -275,78 +250,63 @@ class CreateChoiceOverlay(QWidget):
         v.addLayout(buttons)
         return page
 
-    # ==================================================================
-    # Страница 2: ключи Spotify (Client ID / Client Secret)
-    # ==================================================================
-    def _make_keys_page(self) -> QWidget:
+    def _make_search_page(self) -> QWidget:
         page = QWidget(self.card)
-        v = QVBoxLayout(page)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(10)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
 
-        title = QLabel("Ключи Spotify", page)
-        title.setObjectName("dialogTitle")
-        v.addWidget(title)
+        self.lbl_search_title = QLabel(page)
+        self.lbl_search_title.setObjectName("dialogTitle")
+        layout.addWidget(self.lbl_search_title)
 
-        caption = QLabel(
-            "Войдите в облако для использования общего ключа Spotify или укажите свои ключи."
-            if self._catalog is not None else "Вставьте ключи приложения с developer.spotify.com.", page,
-        )
-        caption.setObjectName("fieldLabel")
-        caption.setWordWrap(True)
-        v.addWidget(caption)
+        fields = QHBoxLayout()
+        fields.setContentsMargins(0, 0, 8, 0)
+        fields.setSpacing(10)
+        self.input_search_query = QLineEdit(page)
+        self.input_search_query.setPlaceholderText("Название альбома или исполнитель")
+        self.input_search_query.setAccessibleName("Поиск альбомов")
+        self.input_search_query.setMaxLength(spotify.SEARCH_QUERY_LIMIT)
+        fields.addWidget(self.input_search_query, 1)
+        self.btn_search = HoverButton("Найти", page)
+        self.btn_search.setObjectName("primaryButton")
+        self.btn_search.setEnabled(False)
+        fields.addWidget(self.btn_search)
+        layout.addLayout(fields)
 
-        self.input_client_id = QLineEdit(page)
-        self.input_client_id.setPlaceholderText("Client ID")
-        self.input_client_id.textChanged.connect(self._sync_keys_state)
-        v.addWidget(self.input_client_id)
+        self.search_results = QListWidget(page)
+        self.search_results.setObjectName("catalogResults")
+        self.search_results.setAccessibleName("Найденные альбомы")
+        self.search_results.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.search_results.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        install_slim_scrollbars(self.search_results)
+        layout.addWidget(self.search_results, 1)
 
-        self.input_client_secret = QLineEdit(page)
-        self.input_client_secret.setPlaceholderText("Client Secret")
-        self.input_client_secret.setEchoMode(QLineEdit.EchoMode.Password)
-        self.input_client_secret.textChanged.connect(self._sync_keys_state)
-        v.addWidget(self.input_client_secret)
-
-        # Прокси — единственный способ достучаться до Spotify там, где
-        # он заблокирован (РФ и т.п.): с выхода НЕ из РФ всё работает
-        self.input_proxy = QLineEdit(page)
-        self.input_proxy.setPlaceholderText(
-            "Прокси (необязательно): http://host:port или socks5://host:port"
-        )
-        v.addWidget(self.input_proxy)
-
-        hint = QLabel(
-            "Ключи и прокси сохраняются только на этом компьютере. "
-            "Если Spotify недоступен напрямую — укажите прокси: через "
-            "него пойдёт только Spotify, остальные сервисы работают "
-            "как обычно.",
-            page,
-        )
-        hint.setObjectName("emptyHint")
-        hint.setWordWrap(True)
-        v.addWidget(hint)
-
-        v.addStretch(1)
+        self.lbl_search_status = QLabel(page)
+        self.lbl_search_status.setObjectName("emptyHint")
+        self.lbl_search_status.setWordWrap(True)
+        self.lbl_search_status.hide()
+        layout.addWidget(self.lbl_search_status)
 
         buttons = QHBoxLayout()
-        buttons.setSpacing(10)
         buttons.setContentsMargins(10, 0, 12, 10)
-        self.btn_keys_back = HoverButton("← Назад", page)
-        self.btn_keys_back.setObjectName("ghostButton")
-        self.btn_keys_back.clicked.connect(self._back_to_link)
-        buttons.addWidget(self.btn_keys_back)
-        if self._catalog is not None:
-            button = HoverButton("Войти в облако", page)
-            button.setObjectName("ghostButton")
-            button.clicked.connect(self._request_cloud_sign_in)
-            buttons.addWidget(button)
+        self.btn_search_back = HoverButton("← Назад", page)
+        self.btn_search_back.setObjectName("ghostButton")
+        self.btn_search_back.clicked.connect(self._back_to_choice)
+        buttons.addWidget(self.btn_search_back)
         buttons.addStretch(1)
-        self.btn_keys_save = HoverButton("Сохранить и загрузить", page)
-        self.btn_keys_save.setObjectName("primaryButton")
-        self.btn_keys_save.setEnabled(False)
-        self.btn_keys_save.clicked.connect(self._save_keys_and_load)
-        buttons.addWidget(self.btn_keys_save)
-        v.addLayout(buttons)
+        self.btn_search_load = HoverButton("Загрузить", page)
+        self.btn_search_load.setObjectName("primaryButton")
+        self.btn_search_load.setEnabled(False)
+        buttons.addWidget(self.btn_search_load)
+        layout.addLayout(buttons)
+
+        self.input_search_query.textChanged.connect(self._on_search_query_changed)
+        self.input_search_query.returnPressed.connect(self._try_search)
+        self.btn_search.clicked.connect(self._try_search)
+        self.search_results.currentItemChanged.connect(self._sync_search_state)
+        self.search_results.itemActivated.connect(lambda _item: self._load_search_result())
+        self.btn_search_load.clicked.connect(self._load_search_result)
         return page
 
     # ==================================================================
@@ -362,6 +322,15 @@ class CreateChoiceOverlay(QWidget):
         self.pages.setCurrentIndex(1)
         self.input_link.setFocus()
 
+    def _choose_search(self, provider: str) -> None:
+        if provider != self._search_provider:
+            self._search_provider = provider
+            self.input_search_query.clear()
+            self._on_search_query_changed()
+        self.lbl_search_title.setText(SEARCH_TITLES[provider])
+        self.pages.setCurrentIndex(SEARCH_PAGE)
+        self.input_search_query.setFocus()
+
     def _back_to_choice(self) -> None:
         if self._loading:
             return
@@ -369,6 +338,90 @@ class CreateChoiceOverlay(QWidget):
         self._show_dup("")
         self.input_link.clear()
         self.pages.setCurrentIndex(0)
+
+    def _on_search_query_changed(self) -> None:
+        self.search_results.clear()
+        self.lbl_search_status.hide()
+        self._sync_search_state()
+
+    def _selected_search_album(self) -> AlbumSearchResult | None:
+        item = self.search_results.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+
+    def _sync_search_state(self, *_args) -> None:
+        album = self._selected_search_album()
+        self.btn_search.setEnabled(not self._loading and bool(self.input_search_query.text().strip()))
+        self.btn_search_load.setEnabled(
+            not self._loading and album is not None and STORE.find_album_by_source(self._source_id(album)) is None
+        )
+
+    def _try_search(self) -> None:
+        query = self.input_search_query.text().strip()
+        if self._loading or not query or self.pages.currentIndex() != SEARCH_PAGE:
+            return
+
+        is_spotify = self._search_provider == "spotify"
+        catalog = self._available_catalog() if is_spotify else None
+        local = is_spotify and spotify.load_credentials() is not None
+        if is_spotify and not self._has_spotify_access(catalog, local):
+            return
+
+        self.search_results.clear()
+        self._set_loading(True, SEARCH_TITLES[self._search_provider] + "…")
+        try:
+            results = (self._spotify_request(spotify.search_albums, query, catalog, local)
+                       if is_spotify else yandex_music.search_albums(query))
+        except (SpotifyError, CatalogError, YandexMusicError) as error:
+            results = None
+            if self.isVisible():
+                self._show_error(str(error))
+        finally:
+            self._set_loading(False)
+
+        if results is None or not self.isVisible():
+            return
+        normalized_query = normalize_search(query)
+        ranked = [
+            (min(match_rank(normalized_query, name) for name in (album.title, *album.artists)), album)
+            for album in results
+        ]
+        for rank, album in sorted(ranked, key=itemgetter(0)):
+            if len(normalized_query) <= SHORT_QUERY_LENGTH and rank == NO_MATCH:
+                continue
+            source_id = self._source_id(album)
+            details = [", ".join(album.artists), album.year, release_type_label(album.release_type)]
+            if STORE.find_album_by_source(source_id) is not None:
+                details.insert(0, "В медиатеке")
+            subtitle = " · ".join(filter(None, details))
+            item = QListWidgetItem(f"{album.title}\n{subtitle}" if subtitle else album.title)
+            item.setSizeHint(QSize(0, 46))
+            item.setToolTip(item.text())
+            item.setData(Qt.ItemDataRole.UserRole, album)
+            self.search_results.addItem(item)
+        if self.search_results.count():
+            self.search_results.setFocus()
+        else:
+            self.lbl_search_status.setText("Ничего не найдено.")
+            self.lbl_search_status.show()
+
+    def _load_search_result(self) -> None:
+        if self.pages.currentIndex() != SEARCH_PAGE:
+            return
+        album = self._selected_search_album()
+        if album is None:
+            return
+        if STORE.find_album_by_source(self._source_id(album)) is not None:
+            self._show_dup("Кажется, этот альбом уже создан.")
+            self._sync_search_state()
+            return
+        if self._search_provider == "spotify":
+            link = f"spotify:album:{album.album_id}"
+        else:
+            link = f"https://music.yandex.ru/album/{album.album_id}"
+        self._load_link(link)
+
+    def _source_id(self, album: AlbumSearchResult) -> str:
+        return f"{self._search_provider}:{album.album_id}"
 
     def _on_link_changed(self, *_args) -> None:
         """Текст ссылки меняется: блокировка «уже создан» снимается."""
@@ -398,74 +451,43 @@ class CreateChoiceOverlay(QWidget):
         if text:
             notify(self, text, KIND_ERROR)
 
-    # --- Страница ключей Spotify --------------------------------------
-    def _back_to_link(self) -> None:
-        if self._loading:
-            return
-        self._show_keys_error("")
-        self.pages.setCurrentIndex(1)
-        self.input_link.setFocus()
+    def _available_catalog(self) -> MusicCatalog | None:
+        return self._catalog if self._catalog is not None and self._catalog.available() else None
 
-    def _sync_keys_state(self, *_args) -> None:
-        self.btn_keys_save.setEnabled(
-            bool(self.input_client_id.text().strip())
-            and bool(self.input_client_secret.text().strip())
-        )
+    @staticmethod
+    def _spotify_request(operation, value: str, catalog: MusicCatalog | None, local_keys: bool):
+        if catalog is not None:
+            try:
+                return operation(value, catalog=catalog)
+            except CatalogError:
+                if not local_keys:
+                    raise
+        return operation(value)
 
-    def _show_keys_error(self, text: str) -> None:
-        """Ошибка страницы ключей — красный тост (Task 31)."""
-        if text:
-            notify(self, text, KIND_ERROR)
+    def _has_spotify_access(self, catalog: MusicCatalog | None, local_keys: bool) -> bool:
+        if catalog is not None or local_keys:
+            return True
+        if self._catalog is not None:
+            self.cloud_sign_in_requested.emit()
+        else:
+            self._show_error("Войдите в облачный аккаунт Music Rating для доступа к Spotify.")
+        return False
 
-    def _open_keys_page(self, error_text: str = "") -> None:
-        """Ссылка Spotify есть, ключей нет (или отвергнуты): окно ключей.
-
-        Сохранённые ключи и прокси подставляются — чтобы можно было
-        исправить одну ошибку вместо ввода заново. Ссылка остаётся
-        в поле: после сохранения ключей загрузка повторяется сама.
-        """
-        self.lbl_status.hide()
-        creds = spotify.load_credentials()
-        if creds is not None:
-            self.input_client_id.setText(creds[0])
-            self.input_client_secret.setText(creds[1])
-        self.input_proxy.setText(spotify.load_proxy())
-        self._show_keys_error(error_text)
-        self.pages.setCurrentIndex(2)
-        self.input_client_id.setFocus()
-
-    def _request_cloud_sign_in(self) -> None:
-        self._back_to_link()
-        self.cloud_sign_in_requested.emit()
-
-    def _save_keys_and_load(self) -> None:
-        """Сохранить ключи и прокси на диск (только локально) и повторить загрузку."""
-        client_id = self.input_client_id.text().strip()
-        client_secret = self.input_client_secret.text().strip()
-        proxy = self.input_proxy.text()
-        if not client_id or not client_secret:
-            self._show_keys_error("Введите Client ID и Client Secret.")
-            return
-        # Сначала прокси: невалидная строка не даст сохранить мусор
-        proxy_error = spotify.apply_proxy(proxy)
-        if proxy_error:
-            self._show_keys_error(proxy_error)
-            return
-        try:
-            spotify.save_credentials(client_id, client_secret, proxy)
-        except OSError:
-            self._show_keys_error("Не удалось сохранить ключи на диск.")
-            return
-        spotify.invalidate_token()
-        self._show_keys_error("")
-        self.pages.setCurrentIndex(1)
-        self._try_load()
+    def _set_loading(self, loading: bool, message: str = "") -> None:
+        self._loading = loading
+        status = self.lbl_search_status if self.pages.currentIndex() == SEARCH_PAGE else self.lbl_status
+        status.setText(message)
+        status.setVisible(loading)
+        for widget in (self.btn_back, self.input_link, self.btn_search_back, self.input_search_query, self.search_results):
+            widget.setEnabled(not loading)
+        self._sync_load_state()
+        self._sync_search_state()
 
     def _try_load(self) -> None:
-        if self._loading:
-            return
-        link = self.input_link.text().strip()
-        if not link:
+        self._load_link(self.input_link.text().strip())
+
+    def _load_link(self, link: str) -> None:
+        if self._loading or not link:
             return
         # Ссылка уже созданного альбома: запрещаем и повторную загрузку
         # (Enter в поле обходит заблокированную кнопку)
@@ -473,43 +495,24 @@ class CreateChoiceOverlay(QWidget):
             self._show_dup("Кажется, этот альбом уже создан.")
             return
         provider = detect_provider(link)
-        catalog = self._catalog if self._catalog is not None and self._catalog.available() else None
+        catalog = self._available_catalog()
         local_spotify = provider == "spotify" and spotify.load_credentials() is not None
         spotify_catalog = catalog if provider == "spotify" else None
-        if provider == "spotify" and not local_spotify and spotify_catalog is None:
-            if self._catalog is not None:
-                self.cloud_sign_in_requested.emit()
-            else:
-                self._open_keys_page()
+        if provider == "spotify" and not self._has_spotify_access(spotify_catalog, local_spotify):
             return
-        self._loading = True
-        self._show_error("")
         status_texts = {
             "spotify": "Загрузка альбома со Spotify…",
             "ytmusic": "Загрузка альбома с YouTube Music…",
             "genius": "Загрузка альбома с Genius…",
             "yandex": "Загрузка альбома с Яндекс Музыки…",
         }
-        self.lbl_status.setText(
-            status_texts.get(provider, "Загрузка альбома с Deezer…")
-        )
-        self.lbl_status.show()
-        self.btn_load.setEnabled(False)
-        self.btn_back.setEnabled(False)
-        self.input_link.setEnabled(False)
+        self._set_loading(True, status_texts.get(provider, "Загрузка альбома с Deezer…"))
 
         data: DeezerAlbum | SpotifyAlbum | YTMusicAlbum | GeniusAlbum | YandexMusicAlbum | None = None
         error_text = ""
         try:
             if provider == "spotify":
-                if spotify_catalog is not None:
-                    try:
-                        data = spotify.load_album_from_link(link, catalog=spotify_catalog)
-                    except CatalogError:
-                        if not local_spotify:
-                            raise
-                if data is None:
-                    data = spotify.load_album_from_link(link)
+                data = self._spotify_request(spotify.load_album_from_link, link, spotify_catalog, local_spotify)
             elif provider == "deezer":
                 data = deezer.load_album_from_link(link)
             elif provider == "ytmusic":
@@ -528,24 +531,12 @@ class CreateChoiceOverlay(QWidget):
 
         # Загрузка могла случиться, пока окно уже закрыли (Esc/кнопки
         # заблокированы, но перестраховка не помешает)
-        self._loading = False
-        self.btn_back.setEnabled(True)
-        self.input_link.setEnabled(True)
-        self.lbl_status.hide()
-        self._sync_load_state()
+        self._set_loading(False)
 
         if not self.isVisible():
             return
         if data is None:
-            if provider == "spotify" and (
-                error_text == spotify.BAD_CREDENTIALS_MSG
-                or error_text in spotify.CONNECTION_MESSAGES
-            ):
-                # Ключи отвергнуты ИЛИ Spotify недоступен (блокировка):
-                # окно ключей — там же прокси, спасающий от блокировки
-                self._open_keys_page(error_text)
-            else:
-                self._show_error(error_text or "Не удалось загрузить альбом.")
+            self._show_error(error_text or "Не удалось загрузить альбом.")
             return
         # Защита от дублей: альбом, созданный по этой ссылке, уже есть
         # (ссылка запоминается за альбомом по id источника)
@@ -562,22 +553,20 @@ class CreateChoiceOverlay(QWidget):
     # Открытие / закрытие (блюр-фон + подъём карточки, как в треке)
     # ==================================================================
     def open(self) -> None:
+        if self._loading:
+            return
         parent = self.parentWidget()
         # Снимок ДО показа оверлея — иначе в кадр попал бы он сам
         self._bg = _make_blurred(parent.grab())
         self.setGeometry(parent.rect())
 
-        self._loading = False
         self._dup_link = None
-        self._show_error("")
-        self._show_dup("")
-        self._show_keys_error("")
         self.lbl_status.hide()
-        self.input_link.setEnabled(True)
-        self.btn_back.setEnabled(True)
         self.input_link.clear()
+        self.input_search_query.clear()
+        self._on_search_query_changed()
         self.pages.setCurrentIndex(0)
-        self._sync_load_state()
+        self._set_loading(False)
 
         self.show()
         self.raise_()
@@ -616,10 +605,7 @@ class CreateChoiceOverlay(QWidget):
             return  # Esc не должен управлять спрятанным окном
         if self._loading:
             return  # идёт загрузка — Esc игнорируем
-        if self.pages.currentIndex() == 2:
-            self._back_to_link()
-            return
-        if self.pages.currentIndex() == 1:
+        if self.pages.currentIndex() in (1, SEARCH_PAGE):
             self._back_to_choice()
             return
         self.close_overlay()

@@ -663,14 +663,28 @@ class MusicStore:
         return round(sum(values) / len(values), 1)
 
     # --- Альбомы ---
-    def add_album(self, draft: AlbumDraft) -> Album:
-        """Собрать Album из черновика мастера, сохранить в базу и на диск.
+    def _apply_imported_artists(self, draft: AlbumDraft) -> None:
+        """Добавить исполнителей и портреты перед общей записью альбома."""
+        by_name = {artist.name.casefold(): artist for artist in self.artists}
+        for credit in draft.artist_credits():
+            name = credit.name.strip()
+            if not name:
+                continue
+            key = name.casefold()
+            artist = by_name.get(key)
+            if artist is None and not credit.existing:
+                artist = Artist(
+                    name=name, genre=credit.genre,
+                    photo_path=self._import_image(credit.photo_path),
+                )
+                self.artists.append(artist)
+                by_name[key] = artist
+            elif (artist is not None and credit.existing
+                  and not artist.photo_path and credit.photo_path):
+                artist.photo_path = self._import_image(credit.photo_path)
 
-        Исполнители альбома уже в базе (новые попадают туда при
-        добавлении в мастер) — в альбоме храним имена-ссылки.
-        source_id (id альбома Deezer) запоминается для защиты от
-        повторного создания по той же ссылке.
-        """
+    def add_album(self, draft: AlbumDraft, *, save_imported_artists: bool = False) -> Album:
+        """Сохранить альбом и, при подтверждении импорта, его исполнителей."""
         album = Album(
             title=draft.title,
             year=draft.year,
@@ -698,6 +712,8 @@ class MusicStore:
             source_id=draft.source_id,
             release_type=release_type_label(draft.release_type),
         )
+        if save_imported_artists:
+            self._apply_imported_artists(draft)
         self.albums.append(album)
         self._save()
         return album
@@ -783,9 +799,7 @@ class MusicStore:
         """Редактирование альбома (кнопка «Редактировать»).
 
         Обновляет поля и списки СУЩЕСТВУЮЩЕГО альбома: id, даты
-        (created_at), source_id ссылки Deezer и исполнительные записи
-        в базе не меняются. Новые исполнители (existing=False) перед
-        сохранением создаются. Если менялся ТРЕКЛИСТ (состав или
+        (created_at) и source_id сохраняются. Если менялся ТРЕКЛИСТ (состав или
         порядок треков), сохранённые оценки треков теряют смысл —
         они сбрасываются (album.ratings/rating/rated_at), альбом снова
         «не оценён»; при правке только шапки/обложки/исполнителей

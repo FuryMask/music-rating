@@ -27,16 +27,18 @@ album_activated).
 
 Панель — простой дочерний виджет главного окна (не отдельное окно):
 позиционирует и показывает/скрывает его MainWindow в зависимости от
-текста поиска. Совпадение — без учёта регистра, подстрокой.
+текста поиска. Точные совпадения и начала слов выше обычных подстрок.
 """
 
-from itertools import islice
+from heapq import nsmallest
+from operator import itemgetter
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from app.models import Album, Artist
+from app.services.search import NO_MATCH, SHORT_QUERY_LENGTH, match_rank, normalize_search
 from app.store import STORE
 from app.ui.widgets import art_cache, motion
 from app.ui.widgets.cover_view import CoverView
@@ -155,50 +157,38 @@ class SearchResultsPanel(QWidget):
         по названию; клик по строке трека открывает его альбом.
         """
         self._clear_rows()
-        query = query.strip().casefold()
+        query = normalize_search(query)
         if not query:
             self.hide()
             return
 
-        matching_tracks = (
-            (album, track) for album in STORE.albums for track in album.tracks
-            if query in track.title.casefold()
-        )
-        tracks = list(islice(matching_tracks, PANEL_LIMIT))
+        def best_matches(items, title_of):
+            ranked = ((match_rank(query, title_of(item)), item) for item in items)
+            matches = (entry for entry in ranked if entry[0] < NO_MATCH)
+            return nsmallest(PANEL_LIMIT, matches, key=itemgetter(0))
 
-        # Исполнители: сначала авторы/соавторы найденных альбомов,
-        # затем те, чьё имя само совпало с запросом; без дубликатов
-        albums: list[Album] = []
-        artists: list[Artist] = []
-        seen: set[str] = set()
-        for album in STORE.albums:
-            if query not in album.title.casefold():
-                continue
-            if len(albums) < PANEL_LIMIT:
-                albums.append(album)
-            for name in album.artist_names:
+        albums = best_matches(STORE.albums, lambda album: album.title)
+        track_items = ((album, track) for album in STORE.albums for track in album.tracks)
+        tracks = best_matches(track_items, lambda item: item[1].title)
+        artists = best_matches(STORE.artists, lambda artist: artist.name)
+
+        # Авторы найденных альбомов дополняют прямые совпадения по имени.
+        if len(query) > SHORT_QUERY_LENGTH and len(artists) < PANEL_LIMIT:
+            names = (name for _, album in albums for name in album.artist_names)
+            seen = {artist.name.casefold() for _, artist in artists}
+            for name in names:
                 if len(artists) == PANEL_LIMIT:
                     break
-                low = name.casefold()
-                if low in seen:
+                key = name.strip().casefold()
+                if key in seen:
                     continue
                 artist = STORE.find_artist(name)
                 if artist is not None:
-                    seen.add(low)
-                    artists.append(artist)
-            if len(albums) == PANEL_LIMIT and len(artists) == PANEL_LIMIT:
-                break
-        for artist in STORE.artists:
-            if len(artists) == PANEL_LIMIT:
-                break
-            low = artist.name.casefold()
-            if low in seen:
-                continue
-            if query in low:
-                seen.add(low)
-                artists.append(artist)
+                    artists.append((NO_MATCH, artist))
+                    seen.add(key)
 
-        for album in albums:
+        rows: list[tuple[int, SearchRow]] = []
+        for rank, album in albums:
             row = SearchRow(
                 album.title, ALBUM_LABEL,
                 self._thumbnail(
@@ -210,9 +200,9 @@ class SearchResultsPanel(QWidget):
             row.activated.connect(
                 lambda album=album: self.album_activated.emit(album)
             )
-            self._layout.addWidget(row)
+            rows.append((rank, row))
 
-        for album, track in tracks:
+        for rank, (album, track) in tracks:
             row = SearchRow(
                 track.title, track_type_label(album),
                 self._thumbnail(
@@ -224,9 +214,9 @@ class SearchResultsPanel(QWidget):
             row.activated.connect(
                 lambda album=album: self.album_activated.emit(album)
             )
-            self._layout.addWidget(row)
+            rows.append((rank, row))
 
-        for artist in artists:
+        for rank, artist in artists:
             row = SearchRow(
                 artist.name, ARTIST_LABEL,
                 self._thumbnail(
@@ -238,14 +228,17 @@ class SearchResultsPanel(QWidget):
             row.activated.connect(
                 lambda artist=artist: self.artist_activated.emit(artist)
             )
+            rows.append((rank, row))
+
+        for _, row in sorted(rows, key=itemgetter(0)):
             self._layout.addWidget(row)
 
-        if not albums and not tracks and not artists:
+        if not rows:
             self._layout.addWidget(self.lbl_empty)
             self.lbl_empty.show()
             self.setFixedHeight(self.lbl_empty.height() + PANEL_PAD * 2)
         else:
-            count = len(albums) + len(tracks) + len(artists)
+            count = len(rows)
             self.setFixedHeight(
                 count * ROW_HEIGHT + (count - 1) * ROW_GAP + PANEL_PAD * 2
             )

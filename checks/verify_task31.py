@@ -403,6 +403,27 @@ rows2 = [panel._layout.itemAt(i).widget()
 rows2 = [r for r in rows2 if r is not None and r is not panel.lbl_empty]
 check("оба трека найдены без учёта регистра", len(rows2) == 2)
 
+STORE.add_artist("К")
+STORE.add_album(AlbumDraft(
+    title="Вечер — Книга", tracks=[TrackDraft(title="Переправа")],
+))
+STORE.add_album(AlbumDraft(
+    title="Карусель", tracks=[TrackDraft(title="Музыкальный")],
+))
+
+panel.update_for(" К ")
+names = [panel._layout.itemAt(i).widget()._title for i in range(panel._layout.count())]
+check("точное совпадение выше префиксов, начало названия выше начала слова",
+      names[0] == "К" and names.index("Карусель") < names.index("Вечер — Книга"))
+check("одна буква не ищется внутри слов",
+      "Музыкальный" not in names and "Морская" not in names)
+
+panel.update_for("ык")
+check("две буквы внутри слова не дают результатов", not panel.lbl_empty.isHidden())
+panel.update_for("рава")
+check("длинная подстрока по-прежнему находит трек",
+      panel._layout.itemAt(0).widget()._title == "Переправа")
+
 # Ничего не найдено — прежняя подсказка
 panel.update_for("zzz-нет-такого")
 texts = [l.text() for l in panel.findChildren(QLabel)]

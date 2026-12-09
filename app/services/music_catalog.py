@@ -73,11 +73,13 @@ class MusicCatalog(QObject):
             message = "Музыкальный сервис отклонил общий ключ. Проверьте значения секретов в Supabase."
         elif code == "provider_forbidden":
             message = ("Spotify запретил доступ к каталогу. Проверьте статус приложения в Spotify Developer Dashboard."
-                       if action == "spotify-album" else "Genius запретил запрос к каталогу.")
+                       if action.startswith("spotify-") else "Genius запретил запрос к каталогу.")
         elif code in ("membership_unavailable", "not_configured"):
             message = "Функция Supabase не может проверить доступ к общей библиотеке. Проверьте настройки проекта."
         elif status == 429:
             message = "Музыкальный сервис ограничил число запросов. Повторите попытку позже."
+        elif action == "spotify-search" and code == "invalid_request":
+            message = "Чтобы включить поиск Spotify через облако, обновите функцию music-catalog в Supabase."
         else:
             message = "Не удалось загрузить данные из облачного каталога. Повторите попытку позже."
         raise CatalogError(message)

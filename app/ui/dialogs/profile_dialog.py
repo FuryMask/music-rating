@@ -421,6 +421,9 @@ class ProfileOverlay(QWidget):
             self._recap_menu.close()
             self._recap_menu.deleteLater()
         menu = QMenu(button)
+        menu.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
+        menu.setWindowFlag(Qt.WindowType.NoDropShadowWindowHint, True)
+        menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         menu.addSection("Выберите год")
         for year in self._recap_years:
             menu.addAction(str(year), lambda checked=False, year=year: self.recap_requested.emit(year))
