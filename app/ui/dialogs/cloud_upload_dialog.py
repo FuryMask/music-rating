@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from time import monotonic
 from uuid import UUID
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QRegularExpression, QSettings, QThreadPool, QTimer, Qt, Signal
@@ -35,6 +36,7 @@ class CloudUploadDialog(QDialog):
     _session_refreshed = Signal(object)
     library_downloaded = Signal(int)
     members_changed = Signal(object)
+    annual_recaps_changed = Signal()
     session_changed = Signal(object)
     display_name_finished = Signal(str)
     avatar_finished = Signal(str)
@@ -51,6 +53,8 @@ class CloudUploadDialog(QDialog):
                                    "Music Rating", "Music Rating")
         self._members: dict[str, str] = {}
         self._member_avatars: dict[str, str] = {}
+        self._annual_recaps: dict[int, list[dict]] = {}
+        self._next_recap_poll = 0.0
         self._polling = False
         self._deferred_operation = None
         self._continuation = None
@@ -532,6 +536,8 @@ class CloudUploadDialog(QDialog):
         self._session = session
         if session is None or session.user_id != previous_id:
             self._set_members({})
+            self._next_recap_poll = 0.0
+            self._set_annual_recaps({})
         if session is None:
             self._settings.remove(_SESSION_KEY)
         elif session.refresh_token:
@@ -567,6 +573,14 @@ class CloudUploadDialog(QDialog):
 
     def members(self) -> dict[str, str]:
         return dict(self._members)
+
+    def annual_recaps(self) -> dict[int, list[dict]]:
+        return self._annual_recaps
+
+    def _set_annual_recaps(self, snapshots: dict[int, list[dict]]) -> None:
+        if snapshots != self._annual_recaps:
+            self._annual_recaps = snapshots
+            self.annual_recaps_changed.emit()
 
     def rating_members(self) -> dict[str, str]:
         members = self.members()
@@ -617,8 +631,13 @@ class CloudUploadDialog(QDialog):
         if self._session is None:
             return
         self._polling = True
+        now = monotonic()
+        load_recaps = now >= self._next_recap_poll
+        if load_recaps:
+            self._next_recap_poll = now + (300 if self._annual_recaps else 60)
 
         def check() -> None:
+            recaps = None
             try:
                 session = self._active_session()
                 try:
@@ -633,12 +652,19 @@ class CloudUploadDialog(QDialog):
                             raise
                         avatar = self._member_avatars.get(session.user_id, "")
                     directory = {}, {session.user_id: avatar} if avatar else {}
+                    recaps = {}
                 else:
                     directory = member_names(status), member_avatars(status)
+                    if load_recaps:
+                        try:
+                            recaps = self._cloud.annual_recaps(session)
+                        except CloudError as error:
+                            if error.expired:
+                                raise
             except CloudError as error:
                 self._poll_finished.emit(None, error)
             else:
-                self._poll_finished.emit(directory, None)
+                self._poll_finished.emit((session.user_id, directory, recaps), None)
 
         QThreadPool.globalInstance().start(check)
 
@@ -654,7 +680,11 @@ class CloudUploadDialog(QDialog):
             if self.isVisible() and self._action == "connect" and self._continuation is None:
                 self._set_status(str(error))
         else:
-            self._set_members(*result)
+            user_id, directory, recaps = result
+            if self._session is not None and self._session.user_id == user_id:
+                self._set_members(*directory)
+                if recaps is not None:
+                    self._set_annual_recaps(recaps)
         operation, self._deferred_operation = self._deferred_operation, None
         if operation is not None:
             if self._continuation is None:
@@ -712,6 +742,7 @@ class CloudUploadDialog(QDialog):
         else:
             self._show_comparison("Базы совпадают", close=True)
             self.fetch_close_button.setFocus()
+        self.poll()
 
     def _comparison_failed(self, message: str) -> None:
         self._show_comparison("Не удалось сравнить базы", close=True, retry=True)
