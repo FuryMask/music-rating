@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -98,6 +99,7 @@ class ProfileOverlay(QWidget):
     logout_requested = Signal()
     display_name_requested = Signal(str)
     avatar_requested = Signal(str)
+    recap_requested = Signal(int)
     db_imported = Signal()      # база импортирована — обновить все экраны
 
     def __init__(self, parent: QWidget) -> None:
@@ -107,6 +109,8 @@ class ProfileOverlay(QWidget):
         self._account: CloudSession | None = None
         self._display_name = ""
         self._avatar_data = ""
+        self._recap_years: tuple[int, ...] = ()
+        self._recap_menu: QMenu | None = None
         self._animation: QParallelAnimationGroup | None = None
 
         self.card = QWidget(self)
@@ -233,7 +237,12 @@ class ProfileOverlay(QWidget):
         self.btn_logout = HoverButton("Выйти из аккаунта", tab)
         self.btn_logout.setObjectName("ghostButton")
         self.btn_logout.clicked.connect(self.logout_requested.emit)
-        layout.addWidget(self.btn_logout, 0, Qt.AlignmentFlag.AlignHCenter)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        buttons.addWidget(self._recap_button(tab))
+        buttons.addWidget(self.btn_logout)
+        buttons.addStretch(1)
+        layout.addLayout(buttons)
         return tab
 
     def _choose_avatar(self) -> None:
@@ -395,7 +404,30 @@ class ProfileOverlay(QWidget):
         v.addWidget(self.lbl_stat_worst_artist)
 
         v.addStretch(1)
+        v.addWidget(self._recap_button(tab), 0, Qt.AlignmentFlag.AlignHCenter)
         return tab
+
+    def _recap_button(self, parent: QWidget) -> HoverButton:
+        button = HoverButton("Итоги года", parent)
+        button.setObjectName("ghostButton")
+        button.clicked.connect(lambda: self._show_recap_years(button))
+        return button
+
+    def set_recap_years(self, years: tuple[int, ...]) -> None:
+        self._recap_years = years
+
+    def _show_recap_years(self, button: HoverButton) -> None:
+        if self._recap_menu is not None:
+            self._recap_menu.close()
+            self._recap_menu.deleteLater()
+        menu = QMenu(button)
+        menu.addSection("Выберите год")
+        for year in self._recap_years:
+            menu.addAction(str(year), lambda checked=False, year=year: self.recap_requested.emit(year))
+        if not self._recap_years:
+            menu.addAction("Пока нет итогов").setEnabled(False)
+        self._recap_menu = menu
+        menu.popup(button.mapToGlobal(QPoint(0, -menu.sizeHint().height())))
 
     # --- Вспомогательное -------------------------------------------------
     # ================= Экспорт / импорт БД (вкладка «Настройки») =========
@@ -557,6 +589,8 @@ class ProfileOverlay(QWidget):
             group.deleteLater()
 
     def close_overlay(self) -> None:
+        if self._recap_menu is not None:
+            self._recap_menu.close()
         self._stop_animation()
         self._bg = None
         self.card.hide()

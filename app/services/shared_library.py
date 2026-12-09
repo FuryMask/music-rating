@@ -335,7 +335,8 @@ def download_plan(cloud, session, store, status: dict, previous: dict[str, str],
                 region=data["region"], source_id=data.get("source_id") or (old.source_id if old else ""),
                 cover_path=cover if not personal else cover or (old.cover_path if old else None),
                 created_at=old.created_at if old else _local_date(data.get("created_at") or item.updated_at),
-                artist_names=list(data["artists"]), tracks=tracks)
+                artist_names=list(data["artists"]), tracks=tracks,
+                release_type=(str(data.get("release_type") or "").strip()[:80] or (old.release_type if old else "")))
         elif item.kind == "rating":
             ratings_by_album[data["album_id"]][data["rater_key"]] = item
 

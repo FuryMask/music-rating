@@ -37,7 +37,7 @@ globalThis.fetch = async (input, { headers }) => {
     if (!spotifyAllowed) return Response.json({}, { status: 403 });
     if (url.pathname === `/v1/albums/${albumId}`) assert.equal(url.searchParams.get("market"), "US");
     if (url.pathname === `/v1/albums/${albumId}`) return Response.json({
-      name: "Альбом", artists: [artist], tracks: { items: [track("Первый")], next: validNext ?
+      name: "Альбом", album_type: "album", artists: [artist], tracks: { items: [track("Первый")], next: validNext ?
         `https://api.spotify.com/v1/albums/${albumId}/tracks?offset=1` : "https://elsewhere.test/tracks" },
     });
     if (url.pathname === `/v1/albums/${albumId}/tracks`) return Response.json({ items: [track("Второй")] });
@@ -66,6 +66,7 @@ assert.equal(providerCalls, 0);
 
 const album = await (await call(spotify, "member-token")).json();
 assert.deepEqual(album.album.tracks.items.map(({ name }) => name), ["Первый", "Второй"]);
+assert.equal(album.album.album_type, "album");
 assert.equal(album.photos[artistId][0].url, "https://example.test/photo");
 assert.equal((await call(spotify, "member-token")).status, 200);
 assert.equal(tokenCalls, 1);

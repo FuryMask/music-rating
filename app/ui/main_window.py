@@ -2,7 +2,7 @@
 
 import sqlite3
 
-from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.models import Album, Artist
+from app.services.annual_recap import recap_for_year, recap_records
 from app.services.backfill import ArtBackfiller
 from app.services.cloud_library import CloudSession
 from app.services.deezer import DeezerAlbum
@@ -22,7 +23,7 @@ from app.services.spotify import SpotifyAlbum
 from app.services.updates import Updates
 from app.services.yandex_music import YandexMusicAlbum
 from app.services.ytmusic import YTMusicAlbum
-from app.store import STORE
+from app.store import DATA_DIR, STORE
 from app.ui.dialogs.cloud_upload_dialog import CloudUploadDialog
 from app.ui.dialogs.create_choice_dialog import CreateChoiceOverlay
 from app.ui.dialogs.delete_confirm_dialog import DeleteConfirmOverlay
@@ -30,6 +31,7 @@ from app.ui.dialogs.profile_dialog import ProfileOverlay
 from app.ui.dialogs.rate_after_create_dialog import RateAfterCreateOverlay
 from app.ui.pages import HomePage
 from app.ui.pages.album_detail import AlbumDetailPage
+from app.ui.pages.annual_recap import AnnualRecapOverlay
 from app.ui.pages.artist_detail import ArtistDetailPage
 from app.ui.pages.artist_editor import ArtistEditorPage
 from app.ui.pages.collection_page import CollectionPage
@@ -86,7 +88,11 @@ class MainWindow(QMainWindow):
         root.setSpacing(12)
 
         # 1. Верхняя полоса с поиском
-        self.top_bar = TopBar(central)
+        self._recap_directory = DATA_DIR / "recaps"
+        year = max(self._recap_records(), default=None)
+        self.top_bar = TopBar(central, recap_year=year)
+        self._annual_recap: AnnualRecapOverlay | None = None
+        self.top_bar.logo.clicked.connect(self._open_annual_recap)
         self._cloud_upload = CloudUploadDialog(self)
         self._cloud_upload.library_downloaded.connect(self._on_cloud_downloaded)
         self._cloud_upload.members_changed.connect(self._on_cloud_members_changed)
@@ -186,6 +192,57 @@ class MainWindow(QMainWindow):
         ]
         pre_hide(self._drop_targets)
 
+    def _recap_records(self) -> dict[int, list[dict]]:
+        return recap_records(self._recap_directory, STORE.albums, STORE.resolve)
+
+    def _refresh_recap_year(self) -> None:
+        self.top_bar.logo.set_year(max(self._recap_records(), default=None))
+
+    def _open_annual_recap(self) -> None:
+        self._open_recap_year(None)
+
+    def _open_recap_year(self, year: int | None) -> None:
+        if self._any_overlay_visible():
+            return
+        records = self._recap_records()
+        year = year if year is not None else max(records, default=None)
+        if year not in records:
+            return
+
+        session = self._cloud_upload.catalog_session()
+        account = dict(account_id=session.user_id, display_name=self._cloud_display_name(session)) if session else {}
+        recap = recap_for_year(self._recap_directory, records, year, **account)
+        previous = (recap_for_year(self._recap_directory, records, year - 1, **account)
+                    if year > 2025 and year - 1 in records else None)
+        if self._annual_recap is None:
+            self._annual_recap = AnnualRecapOverlay(recap, self.centralWidget())
+            self._annual_recap.close_requested.connect(self._close_annual_recap)
+        self._annual_recap.recap = recap
+        self._annual_recap.previous = previous
+        self.search_panel.hide()
+        brand = self.top_bar.logo
+        origin = QPointF(brand.mapTo(self.centralWidget(), QPoint(0, 0))) + brand.text_center()
+        brand.title_visible = False
+        brand.update()
+        members = self._cloud_upload.rating_members()
+        avatars = {members[key]: image for key, image in self._cloud_upload.avatars().items() if key in members}
+        self._annual_recap.open(origin, avatars)
+
+    def _open_recap_from_profile(self, year: int) -> None:
+        if self._profile_overlay is not None:
+            self._profile_overlay.close_overlay()
+        self._open_recap_year(year)
+
+    def _close_annual_recap(self) -> None:
+        if self._annual_recap is None or not self._annual_recap.isVisible():
+            return
+        self._nav_stack.clear()
+        if self.pages.currentWidget() is not self.home_page:
+            self._show_home()
+        self.top_bar.logo.title_visible = True
+        self._annual_recap.hide()
+        self.top_bar.logo.update()
+
     # --- Поиск: панель результатов ---
     def _focus_search(self) -> None:
         if self.top_bar.search_input.isEnabled() and not self._any_overlay_visible():
@@ -229,6 +286,15 @@ class MainWindow(QMainWindow):
         # (сотни событий) тратит время на питон-вызовы (Task 45)
         etype = event.type()
         if etype == QEvent.Type.KeyPress:
+            if self._annual_recap is not None and self._annual_recap.isVisible() and (
+                obj is self._annual_recap or isinstance(obj, QWidget) and self._annual_recap.isAncestorOf(obj)
+            ):
+                if event.key() == Qt.Key.Key_Escape:
+                    self._close_annual_recap()
+                    return True
+                if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+                    self._annual_recap.advance(-1 if event.key() == Qt.Key.Key_Left else 1)
+                    return True
             if event.key() != Qt.Key.Key_Escape:
                 return False
             # Esc в поле поиска: очистить ввод (панель закроется сама)
@@ -265,6 +331,7 @@ class MainWindow(QMainWindow):
                 self._after_create_overlay,  # «оценить сейчас?»
                 self._profile_overlay,     # профиль (вход/регистрация)
                 self._cloud_upload,
+                self._annual_recap,
             )
         )
 
@@ -288,6 +355,7 @@ class MainWindow(QMainWindow):
 
     def _on_cloud_downloaded(self, skipped: int) -> None:
         self.home_page.refresh()
+        self._refresh_recap_year()
         albums = {album.id: album for album in STORE.albums}
         artists = {artist.name: artist for artist in STORE.artists}
         self._nav_stack = [(page, albums.get(data.id, data) if isinstance(data, Album)
@@ -592,6 +660,7 @@ class MainWindow(QMainWindow):
     def _on_album_rated(self, album: Album) -> None:
         """Оценки сохранены: обновить главную и страницу альбома."""
         self.home_page.refresh()
+        self._refresh_recap_year()
         if (
             self.pages.currentWidget() is self.album_page
             and self.album_page.album is album
@@ -628,6 +697,8 @@ class MainWindow(QMainWindow):
             self._profile_overlay.avatar_requested.connect(self._cloud_upload.update_avatar)
             self._cloud_upload.avatar_finished.connect(self._profile_overlay.avatar_finished)
             self._profile_overlay.db_imported.connect(self._on_db_imported)
+            self._profile_overlay.recap_requested.connect(self._open_recap_from_profile)
+        self._profile_overlay.set_recap_years(tuple(sorted(self._recap_records(), reverse=True)))
         self._profile_overlay.open(
             session, self._cloud_display_name(session), self._cloud_upload.avatars().get(session.user_id, ""),
         )
@@ -642,6 +713,7 @@ class MainWindow(QMainWindow):
         """
         self._nav_stack.clear()
         self._show_home()
+        self._refresh_recap_year()
         self._cloud_upload.poll()
 
     # --- Фоновая дозагрузка фото исполнителей с Deezer ---
@@ -665,6 +737,8 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        if self._annual_recap is not None and self._annual_recap.isVisible():
+            self._annual_recap.setGeometry(self.centralWidget().rect())
         if self._overlay is not None and self._overlay.isVisible():
             self._overlay.setGeometry(self.rect())
         if self._choice_overlay is not None and self._choice_overlay.isVisible():

@@ -95,6 +95,20 @@ class TrackDraft:
     artists: list[ArtistDraft] = field(default_factory=list)
 
 
+RELEASE_ALBUM = "Альбом"
+RELEASE_SINGLE = "Сингл"
+RELEASE_OTHER = "Другое"
+
+
+def release_type_label(value: str) -> str:
+    value = value.strip() if isinstance(value, str) else ""
+    return {
+        "album": RELEASE_ALBUM, "альбом": RELEASE_ALBUM,
+        "single": RELEASE_SINGLE, "сингл": RELEASE_SINGLE,
+        "ep": "EP", "compilation": "Сборник",
+    }.get(value.casefold(), value[:80])
+
+
 @dataclass
 class AlbumDraft:
     """Черновик создаваемого альбома (мастер создания, шаги 1–3)."""
@@ -107,6 +121,7 @@ class AlbumDraft:
     artists: list[ArtistDraft] = field(default_factory=list)  # шаг 2
     tracks: list[TrackDraft] = field(default_factory=list)    # шаг 3
     source_id: str = ""      # id источника («spotify:<id>» или id Deezer)
+    release_type: str = ""
 
 
 @dataclass
@@ -268,6 +283,7 @@ class Album:
     ratings: AlbumRatings | None = None   # оценки по трекам/участникам
                                  # (мастер оценивания; rating — средняя)
     cloud_id: str = ""
+    release_type: str = ""
 
     @property
     def artists_text(self) -> str:
@@ -276,8 +292,8 @@ class Album:
 
     @property
     def meta_text(self) -> str:
-        """Строка «год · жанр» под исполнителем на странице альбома."""
-        return " · ".join(part for part in (self.year, self.genre) if part)
+        """Тип релиза, год и жанр."""
+        return " · ".join(part for part in (self.release_type, self.year, self.genre) if part)
 
     @property
     def cover_letter(self) -> str:

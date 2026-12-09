@@ -473,6 +473,50 @@ finally:
     reopened._conn.close()
 
 # ============================================================
+print("--- 14. Средняя оценка соавтора ---")
+lead = STORE.add_artist("Основной автор для проверки средней")
+coauthor = STORE.add_artist("Соавтор для проверки средней")
+guest = STORE.add_artist("Гость для проверки средней")
+assert lead is not None and coauthor is not None and guest is not None
+lead_credit = ArtistDraft(lead.name, existing=True)
+track = TrackDraft("Трек с гостем", [lead_credit, ArtistDraft(guest.name, existing=True)])
+album_draft = AlbumDraft(title="Совместный альбом", year="2026", artists=[lead_credit], tracks=[track])
+collaboration = STORE.add_album(album_draft)
+STORE.rate_album(collaboration, ["Проверка"], [[8.0]])
+solo = STORE.add_album(AlbumDraft(
+    title="Сольный альбом соавтора",
+    year="2026",
+    artists=[ArtistDraft(coauthor.name, existing=True)],
+    tracks=[TrackDraft("Сольный трек")],
+))
+STORE.rate_album(solo, ["Проверка"], [[6.0]])
+
+def home_artist_rating(artist):
+    return next(
+        card.rating.text()
+        for card in home.section_artists.cards()
+        if getattr(card, "artist", None) is artist
+    )
+
+win.sidebar._destinations["home"].click()
+check("на главной до правки учитывается только сольный альбом", home_artist_rating(coauthor) == "6.0")
+album_draft.artists.append(ArtistDraft(coauthor.name, existing=True))
+STORE.update_album(collaboration, album_draft)
+win._on_album_updated(collaboration)
+check("карточка на главной обновляет среднюю при добавлении соавтора",
+      collaboration.rating == 8.0 and home_artist_rating(coauthor) == "7.0")
+check("имя соавтора сопоставляется без учёта регистра",
+      STORE.artist_average_rating(coauthor.name.upper()) == 7.0
+      and STORE.artist_albums(coauthor.name.upper()) == [solo, collaboration])
+win.open_artist_by_name(coauthor.name)
+check("страница соавтора показывает среднюю по двум альбомам",
+      win.artist_page.lbl_rating.isVisible()
+      and win.artist_page.lbl_rating.text() == "Средняя оценка: 7.0")
+win.open_artist_by_name(guest.name)
+check("гостевой трек не влияет на среднюю оценку исполнителя",
+      home_artist_rating(guest) == "—" and win.artist_page.lbl_rating.isHidden())
+
+# ============================================================
 QTest.qWait(100)
 app.processEvents()
 shutil.rmtree(TMP, ignore_errors=True)

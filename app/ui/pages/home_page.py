@@ -109,10 +109,10 @@ class HomePage(SmoothScrollArea):
         Позволяет НЕ пересобирать десятки карточек, если ничего не
         изменилось (обычный возврат на главную — Task 45). В отпечаток
         входят поля, влияющие на внешний вид: название, обложка, оценка,
-        дата оценки, имя/фото/аватар исполнителя.
+        дата оценки, авторы альбома, имя/фото/аватар исполнителя.
         """
         albums = tuple(
-            (a.id, a.title, a.rating, a.rated_at, a.cover_path)
+            (a.id, a.title, a.rating, a.rated_at, a.cover_path, tuple(a.artist_names))
             for a in STORE.albums
         )
         artists = tuple(

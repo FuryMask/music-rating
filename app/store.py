@@ -52,6 +52,7 @@ from app.models import (
     ArtistDraft,
     TrackDraft,
     UserStats,
+    release_type_label,
 )
 
 def _data_directory() -> Path:
@@ -100,7 +101,8 @@ CREATE TABLE IF NOT EXISTS albums (
     rated_at   TEXT,
     created_at TEXT NOT NULL DEFAULT '',
     source_id  TEXT NOT NULL DEFAULT '',
-    cloud_id   TEXT NOT NULL DEFAULT ''
+    cloud_id   TEXT NOT NULL DEFAULT '',
+    release_type TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS album_artists (
@@ -173,11 +175,22 @@ class MusicStore:
             self._conn.commit()
         for table, column, definition in (
             ("albums", "cloud_id", "TEXT NOT NULL DEFAULT ''"),
+            ("albums", "release_type", "TEXT NOT NULL DEFAULT ''"),
             ("album_raters", "cloud_user_id", "TEXT"),
         ):
             if column not in {row[1] for row in self._conn.execute(f"PRAGMA table_info({table})")}:
                 self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
         self._conn.commit()
+        if self._conn.execute("SELECT 1 FROM albums WHERE release_type = '' AND source_id <> '' LIMIT 1").fetchone():
+            from app.services.annual_recap import known_release_types
+
+            types = known_release_types(DATA_DIR / "recaps")
+            if types:
+                with self._conn:
+                    self._conn.executemany(
+                        "UPDATE albums SET release_type = ? WHERE source_id = ? AND release_type = ''",
+                        ((kind, source_id) for source_id, kind in types.items()),
+                    )
         # Keep only the old settings key for migrating an encrypted cloud session.
         if self._conn.execute("SELECT 1 FROM sqlite_master WHERE name IN ('users', 'raters')").fetchone():
             secure_delete = self._conn.execute("PRAGMA secure_delete").fetchone()[0]
@@ -603,9 +616,10 @@ class MusicStore:
         треках чужих альбомов (фиты) дискографию НЕ наполняет.
         Новые альбомы — раньше.
         """
+        name_key = name.strip().casefold()
         return [
             album for album in reversed(self.albums)
-            if name in album.artist_names
+            if any(credit.strip().casefold() == name_key for credit in album.artist_names)
         ]
 
     def artist_main_genre(self, name: str) -> str:
@@ -622,8 +636,8 @@ class MusicStore:
         if artist is not None and artist.genre:
             return artist.genre
         counts: dict[str, int] = {}
-        for album in self.albums:
-            if name in album.artist_names and album.genre:
+        for album in reversed(self.artist_albums(name)):
+            if album.genre:
                 counts[album.genre] = counts.get(album.genre, 0) + 1
         if not counts:
             return ""
@@ -636,15 +650,13 @@ class MusicStore:
     def artist_average_rating(self, name: str) -> float | None:
         """Средняя оценка альбомов исполнителя.
 
-        Учитываются только альбомы, где имя стоит в artist_names
-        (исполнитель — автор альбома). Участие в треках чужих
-        альбомов (фиты) на оценку НЕ влияет. Если оценённых
-        альбомов нет — None (карточка покажет «—»).
+        Учитываются оценки альбомов из дискографии автора или соавтора.
+        Если оценённых альбомов нет, возвращается None.
         """
         values = [
             album.rating
-            for album in self.albums
-            if name in album.artist_names and album.rating is not None
+            for album in reversed(self.artist_albums(name))
+            if album.rating is not None
         ]
         if not values:
             return None
@@ -684,6 +696,7 @@ class MusicStore:
             id=uuid.uuid4().hex,
             created_at=datetime.now().isoformat(timespec="seconds"),
             source_id=draft.source_id,
+            release_type=release_type_label(draft.release_type),
         )
         self.albums.append(album)
         self._save()
@@ -787,6 +800,7 @@ class MusicStore:
         album.title = draft.title
         album.year = draft.year
         album.genre = draft.genre
+        album.release_type = release_type_label(draft.release_type)
         album.region = draft.region
         album.artist_names = [a.name for a in draft.artists]
         album.tracks = [
@@ -870,10 +884,10 @@ class MusicStore:
         self.albums = []
         for row in main_cur.execute(
             "SELECT id, title, year, genre, region, cover_path, rating, "
-            "rated_at, created_at, source_id, cloud_id FROM albums ORDER BY position"
+            "rated_at, created_at, source_id, cloud_id, release_type FROM albums ORDER BY position"
         ):
             (album_id, title, year, genre, region, cover_path,
-             rating, rated_at, created_at, source_id, cloud_id) = row
+             rating, rated_at, created_at, source_id, cloud_id, release_type) = row
             artist_names = [
                 r[0] for r in album_cur.execute(
                     "SELECT name FROM album_artists "
@@ -940,6 +954,7 @@ class MusicStore:
                 source_id=source_id,
                 ratings=ratings,
                 cloud_id=cloud_id,
+                release_type=release_type_label(release_type),
             ))
 
     def _save(self, cloud_state: dict[str, str] | None = None) -> None:
@@ -969,12 +984,12 @@ class MusicStore:
                 cur.execute(
                     "INSERT INTO albums (position, id, title, year, genre, "
                     "region, cover_path, rating, rated_at, created_at, "
-                    "source_id, cloud_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "source_id, cloud_id, release_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         position, album.id, album.title, album.year,
                         album.genre, album.region, album.cover_path,
                         album.rating, album.rated_at, album.created_at,
-                        album.source_id, album.cloud_id,
+                        album.source_id, album.cloud_id, album.release_type,
                     ),
                 )
                 for a_pos, name in enumerate(album.artist_names):
@@ -1208,6 +1223,7 @@ class MusicStore:
                 rated_at=raw.get("rated_at"),
                 created_at=raw.get("created_at", ""),
                 source_id=raw.get("source_id", ""),
+                release_type=release_type_label(raw.get("release_type") or ""),
             )
             for raw in payload.get("albums", [])
         ]

@@ -25,10 +25,10 @@ ACCENT_TEXT = "#132442"    # текст на акценте
 ACCENT_SOFT = "#2f4a72"    # фон «выбрано» с акцентом
 ACCENT_BORDER = "#759ad3"  # граница «выбрано» с акцентом
 
-THEMES = ("Standart", "Dark", "Ruby", "Emerald", "Topaz")
+THEMES = ("Standart", "Light", "Dark", "Ruby", "Emerald", "Topaz")
 VISUALIZERS = {"off": "Выключено", "wave": "Волна"}
 _TINTS = {
-    "Dark": (0.62, 0.10),
+    "Light": (0.62, 0.10),
     "Ruby": (0.97, 1.05),
     "Emerald": (0.44, 0.90),
     "Topaz": (0.10, 1.05),
@@ -42,7 +42,10 @@ def _appearance_settings() -> QSettings:
 
 
 def saved_theme() -> str:
-    name = _appearance_settings().value("appearance/theme", THEMES[0], type=str)
+    settings = _appearance_settings()
+    name = settings.value("appearance/theme", THEMES[0], type=str)
+    if name == "Dark" and settings.value("appearance/themeVersion", 1, type=int) < 2:
+        return "Light"
     return name if name in THEMES else THEMES[0]
 
 
@@ -58,6 +61,9 @@ def save_visualizer(mode: str) -> None:
 
 def _tint(color: QColor, name: str | None) -> QColor:
     hue, saturation, value, alpha = color.getHsvF()
+    if name == "Dark" and 0.50 <= hue <= 0.78 and saturation >= 0.05:
+        value *= 0.60 + 0.40 * value
+        return QColor.fromHsvF(0.65, saturation * (0.24 + 0.45 * value), value, alpha)
     if name not in _TINTS or not (0.50 <= hue <= 0.78) or saturation < 0.05:
         return color
     target, strength = _TINTS[name]
@@ -122,6 +128,24 @@ QLabel {{
 
 #logo {{ background: transparent; font-weight: 700; font-size: 16px; }}
 #topBar, #topBarSide, #sidebar {{ background: transparent; border: none; }}
+
+#recapScroll, #recapViewport, #recapStage {{ background: transparent; }}
+#recapHeading {{ font-size: 30px; font-weight: 700; }}
+#recapSubtitle {{ color: {TEXT_MUTED}; font-size: 16px; }}
+#recapText {{ font-size: 14px; }}
+#recapTitle {{ font-size: 15px; font-weight: 700; }}
+#recapAlbum {{ font-size: 27px; font-weight: 700; }}
+#recapMuted {{ color: {TEXT_MUTED}; font-size: 12px; }}
+#recapScore, #recapLargeScore {{ color: {ACCENT}; font-size: 20px; font-weight: 700; }}
+#recapLargeScore {{ font-size: 36px; }}
+#recapTile {{ background: {BG_CARD}; border: 1px solid {BORDER}; border-radius: 16px; }}
+#recapControl {{
+    background: {BG_INPUT};
+    border: 1px solid {BORDER};
+    border-radius: 18px;
+}}
+#recapControl:hover, #recapControl:focus {{ background: {BG_HOVER}; border-color: {FOCUS}; }}
+#recapControl:disabled {{ background: transparent; border-color: {BORDER_SOFT}; }}
 
 #homePage,
 #listenPage,
@@ -1265,7 +1289,9 @@ def apply_theme(app: QApplication, name: str | None = None, *, persist: bool = F
     name = saved_theme() if name is None else name
     name = name if name in THEMES else THEMES[0]
     if persist:
-        _appearance_settings().setValue("appearance/theme", name)
+        settings = _appearance_settings()
+        settings.setValue("appearance/themeVersion", 2)
+        settings.setValue("appearance/theme", name)
     app.setProperty("musicRatingTheme", name)
     palette = app.palette()
     for role, value in (
