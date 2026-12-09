@@ -11,6 +11,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import UUID
 
+from app.services.annual_recap import parse_cloud_recaps
 from app.services.network_feedback import with_vpn_hint
 from app.store import COVERS_DIR
 
@@ -20,6 +21,7 @@ ARTWORK = "/storage/v1/object/music-rating-artwork"
 SHARED_ARTWORK = "/storage/v1/object/music-rating-shared-artwork"
 SHARED_STATUS = "/rest/v1/rpc/music_rating_shared_status"
 SHARED_UPLOAD = "/rest/v1/rpc/music_rating_shared_upload"
+ANNUAL_RECAPS = "/rest/v1/music_rating_annual_recaps?select=year,albums"
 PROFILE_AVATARS = "/rest/v1/music_rating_profile_avatars"
 SET_PROFILE_AVATAR = "/rest/v1/rpc/music_rating_set_profile_avatar"
 MAX_PROFILE_AVATAR = 16384
@@ -284,6 +286,12 @@ class CloudLibrary:
         if not isinstance(status, dict) or not isinstance(status.get("revision"), str):
             raise CloudError("Supabase вернул некорректную версию библиотеки.")
         return status
+
+    def annual_recaps(self, session: CloudSession) -> dict[int, list[dict]]:
+        try:
+            return parse_cloud_recaps(self._request(ANNUAL_RECAPS, session=session))
+        except ValueError:
+            raise CloudError("Supabase вернул некорректные итоги года.") from None
 
     def shared_upload(self, session: CloudSession, items: list[LibraryItem]) -> None:
         images = {image.digest: image for item in items for image in item.artwork}

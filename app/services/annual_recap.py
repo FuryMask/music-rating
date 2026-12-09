@@ -1,5 +1,6 @@
 """Годовые снимки, оценки из медиатеки и номинации итогов."""
 
+from base64 import b64decode
 from dataclasses import dataclass
 from datetime import date, datetime
 import json
@@ -10,6 +11,11 @@ from random import Random
 from app.models import Album, AlbumRatings, RELEASE_SINGLE, release_type_label
 
 logger = logging.getLogger(__name__)
+MAX_CLOUD_COVER_LENGTH = 131072
+CLOUD_RECAP_FIELDS = (
+    "title", "artists", "tracks", "participants", "participant_ids", "ratings",
+    "release_type", "source_id", "origin", "imported_at", "cover_data",
+)
 
 
 @dataclass(frozen=True)
@@ -27,6 +33,7 @@ class RecapAlbum:
     cover: Path | None
     score: float
     votes: tuple[tuple[str, float], ...]
+    cover_data: bytes = b""
 
     @property
     def spread(self) -> float:
@@ -117,7 +124,8 @@ def summarize(year: int, records: list[dict], folder: Path, *,
         votes = tuple((names[i], vote) for i, vote in votes_by_column.items())
         active.update(name for name, _ in votes)
         artists = tuple(record["artists"])
-        album = RecapAlbum(record["title"], artists, cover, score, votes)
+        album = RecapAlbum(record["title"], artists, cover, score, votes,
+                           cover_data=record.get("cover_data", b""))
         author_names = {artist.strip().casefold(): artist for artist in artists}
         column = _participant_column(record, account_id, display_name)
         mine = votes_by_column.get(column)
@@ -198,6 +206,33 @@ def _read_snapshots(directory: Path) -> dict[int, dict]:
     return snapshots
 
 
+def parse_cloud_recaps(rows: object) -> dict[int, list[dict]]:
+    """Принять снимки из Supabase. Облачные записи не содержат локальных путей."""
+    if not isinstance(rows, list):
+        raise ValueError("Invalid cloud recap list")
+    snapshots = {}
+    for entry in rows:
+        try:
+            year = entry["year"]
+            if type(year) is not int or not 1000 <= year <= 9999 or not isinstance(entry["albums"], list):
+                raise ValueError("Invalid year or albums")
+            records = []
+            for album in entry["albums"]:
+                record = {key: album[key] for key in CLOUD_RECAP_FIELDS if key in album}
+                encoded = record.pop("cover_data", "")
+                if isinstance(encoded, str) and len(encoded) <= MAX_CLOUD_COVER_LENGTH:
+                    try:
+                        record["cover_data"] = b64decode(encoded, validate=True)
+                    except (ValueError, UnicodeError):
+                        pass
+                records.append(record)
+            if records and summarize(year, records, Path()).track_count:
+                snapshots[year] = records
+        except (ValueError, TypeError, KeyError, AttributeError) as error:
+            logger.warning("Не удалось прочитать облачные итоги: %s", error)
+    return snapshots
+
+
 def known_release_types(directory: Path) -> dict[str, str]:
     snapshots = _read_snapshots(directory)
     known = {}
@@ -222,18 +257,21 @@ def _published_years(records: dict[int, list[dict]], today: date) -> dict[int, l
     return {year: albums for year, albums in records.items() if today >= date(year, 12, 31)}
 
 
-def recap_records(directory: Path, albums: list[Album], resolve_cover, *,
+def recap_records(directory: Path, albums: list[Album], resolve_cover,
+                  cloud_snapshots: dict[int, list[dict]] | None = None, *,
                   today: date | None = None) -> dict[int, list[dict]]:
+    cloud_snapshots = cloud_snapshots or {}
     snapshots = {year: data["albums"] for year, data in _read_snapshots(directory).items()}
+    snapshots.update(cloud_snapshots)
     by_source = {album.source_id: album for album in albums if album.source_id}
     excel = {}
-    for records in snapshots.values():
+    for year, records in snapshots.items():
         for record in records:
             source_id = record.get("source_id")
             if source_id and record.get("origin") == "excel":
                 excel[source_id] = record
             current = by_source.get(source_id)
-            if current is not None and current.release_type:
+            if year not in cloud_snapshots and current is not None and current.release_type:
                 record["release_type"] = current.release_type
 
     result = dict(snapshots)

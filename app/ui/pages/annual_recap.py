@@ -554,6 +554,10 @@ class AnnualRecapOverlay(QWidget):
         cover = CoverView(letter=album.title[:1].upper(), color=_stable_color(album.title), radius=12)
         cover.setFixedSize(size, size)
         photo = art_cache.load_pixmap(album.cover)
+        if photo is None and album.cover_data:
+            photo = QPixmap()
+            if not photo.loadFromData(album.cover_data):
+                photo = None
         if photo is not None:
             cover.set_photo(photo)
         return cover

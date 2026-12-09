@@ -89,11 +89,12 @@ class MainWindow(QMainWindow):
 
         # 1. Верхняя полоса с поиском
         self._recap_directory = DATA_DIR / "recaps"
+        self._cloud_upload = CloudUploadDialog(self)
         year = max(self._recap_records(), default=None)
         self.top_bar = TopBar(central, recap_year=year)
         self._annual_recap: AnnualRecapOverlay | None = None
         self.top_bar.logo.clicked.connect(self._open_annual_recap)
-        self._cloud_upload = CloudUploadDialog(self)
+        self._cloud_upload.annual_recaps_changed.connect(self._refresh_recap_year)
         self._cloud_upload.library_downloaded.connect(self._on_cloud_downloaded)
         self._cloud_upload.members_changed.connect(self._on_cloud_members_changed)
         self._cloud_upload.session_changed.connect(self._on_cloud_session_changed)
@@ -193,10 +194,14 @@ class MainWindow(QMainWindow):
         pre_hide(self._drop_targets)
 
     def _recap_records(self) -> dict[int, list[dict]]:
-        return recap_records(self._recap_directory, STORE.albums, STORE.resolve)
+        return recap_records(self._recap_directory, STORE.albums, STORE.resolve,
+                             self._cloud_upload.annual_recaps())
 
     def _refresh_recap_year(self) -> None:
-        self.top_bar.logo.set_year(max(self._recap_records(), default=None))
+        years = tuple(sorted(self._recap_records(), reverse=True))
+        self.top_bar.logo.set_year(years[0] if years else None)
+        if self._profile_overlay is not None:
+            self._profile_overlay.set_recap_years(years)
 
     def _open_annual_recap(self) -> None:
         self._open_recap_year(None)

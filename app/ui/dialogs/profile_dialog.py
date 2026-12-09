@@ -414,6 +414,8 @@ class ProfileOverlay(QWidget):
         return button
 
     def set_recap_years(self, years: tuple[int, ...]) -> None:
+        if years != self._recap_years and self._recap_menu is not None:
+            self._recap_menu.close()
         self._recap_years = years
 
     def _show_recap_years(self, button: HoverButton) -> None:

@@ -1,5 +1,6 @@
 """Exercise the cloud upload dialog and its HTTP contract with an isolated library."""
 
+import base64
 import json
 import os
 import sys
@@ -12,6 +13,8 @@ from threading import Thread
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from PySide6.QtCore import QBuffer, QIODevice
+from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QPushButton
 
@@ -21,7 +24,7 @@ if os.environ.get("MUSICRATING_CHECK_ROOT") != str(ROOT):
 sys.path.insert(0, str(ROOT))
 
 from app.models import AlbumDraft, ArtistDraft, TrackDraft
-from app.services.cloud_library import SHARED_ARTWORK, SHARED_STATUS, SHARED_UPLOAD, CloudLibrary, CloudSession
+from app.services.cloud_library import ANNUAL_RECAPS, SHARED_ARTWORK, SHARED_STATUS, SHARED_UPLOAD, CloudLibrary, CloudSession
 from app.services.shared_library import baseline, comparison_items, download_plan, upload_plan
 from app.store import COVERS_DIR, MusicStore, STORE
 from app.theme import BG_MAIN, apply_theme, themed_color
@@ -37,6 +40,12 @@ MEMBERS = {USER_ID: "Участник", OTHER_ID: "Володя"}
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
+        if self.path == ANNUAL_RECAPS:
+            if self.headers.get("Authorization") in (f"Bearer {TOKEN}", f"Bearer {OTHER_TOKEN}"):
+                self.reply(200, getattr(self.server, "recaps", []))
+            else:
+                self.reply(401, {})
+            return
         digest = self.path.rsplit("/", 1)[-1]
         if self.path.startswith(SHARED_ARTWORK.replace("/object/", "/object/authenticated/")) and digest in self.server.images:
             self.send_response(200)
@@ -127,6 +136,61 @@ class CloudUploadTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.qt = QApplication([])
         apply_theme(cls.qt)
+
+    def test_annual_recaps_load_for_each_account_without_local_files(self) -> None:
+        cover = QImage(4, 4, QImage.Format.Format_RGB32)
+        cover.fill(0xFF5588BB)
+        buffer = QBuffer()
+        self.assertTrue(buffer.open(QIODevice.OpenModeFlag.WriteOnly))
+        self.assertTrue(cover.save(buffer, "PNG"))
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            server.items, server.revision, server.missing_schema = {}, 0, False
+            server.recaps = [{"year": 2025, "albums": [{
+                "title": "Общий альбом", "artists": ["Группа"], "tracks": ["Трек"],
+                "ratings": [[11, 6]], "participants": list(MEMBERS.values()),
+                "participant_ids": list(MEMBERS), "cover_path": "ignored.png",
+                "cover_data": base64.b64encode(buffer.data().data()).decode("ascii"),
+            }]}]
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            window = MainWindow()
+            dialog = window._cloud_upload
+            try:
+                self.assertFalse(window._recap_directory.exists())
+                self.assertIsNone(window.top_bar.logo.year)
+                dialog._cloud = CloudLibrary(f"http://127.0.0.1:{server.server_port}", "mock-public-key")
+                dialog._save_session(CloudSession(USER_ID, TOKEN))
+                window.show()
+                window.start_cloud()
+                self.assertTrue(wait_for(lambda: window.top_bar.logo.year == 2025))
+                dialog.fetch_close_button.click()
+                window._open_recap_year(2025)
+                screen = window._annual_recap
+                self.assertTrue(screen.isVisible())
+                self.assertEqual(screen.recap.album_count, 1)
+                self.assertEqual(screen.recap.best_album.score, 8.5)
+                self.assertIsNone(screen.recap.best_album.cover)
+                self.assertTrue(screen._cover(screen.recap.best_album, 32).has_photo())
+                self.assertEqual(screen.recap.personal.top_tracks[0].score, 11)
+                screen.close_button.click()
+                self.assertTrue(wait_for(lambda: not screen.isVisible()))
+
+                dialog._save_session(CloudSession(OTHER_ID, OTHER_TOKEN))
+                self.assertIsNone(window.top_bar.logo.year)
+                dialog.poll()
+                self.assertTrue(wait_for(lambda: window.top_bar.logo.year == 2025))
+                window._open_recap_year(2025)
+                self.assertEqual(screen.recap.best_album.score, 8.5)
+                self.assertEqual(screen.recap.personal.top_tracks[0].score, 6)
+                self.assertEqual(STORE.albums, [])
+                self.assertFalse(window._recap_directory.exists())
+            finally:
+                dialog._poll_timer.stop()
+                dialog._save_session(None)
+                window.close()
+                server.shutdown()
+                thread.join()
 
     def test_preview_upload_and_retry(self) -> None:
         album = STORE.add_album(AlbumDraft(title="Проверка облака", artists=[ArtistDraft("Исполнитель")],
