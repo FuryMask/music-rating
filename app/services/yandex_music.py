@@ -51,12 +51,14 @@ from PySide6.QtNetwork import (
     QNetworkRequest,
 )
 
+from app.models import AlbumSearchResult
 from app.services.network_feedback import with_vpn_hint
 
 API_BASE = os.environ.get(
     "MUSICRATING_YANDEX_API", "https://api.music.yandex.net"
 )
 REQUEST_TIMEOUT_MS = 12000
+SEARCH_LIMIT = 10
 # Заголовок клиента: под ним к API ходят официальные приложения —
 # без него часть ответов API может отличаться/отклоняться
 _CLIENT_HEADER = (b"X-Yandex-Music-Client", b"YandexMusicAndroid/240236")
@@ -400,6 +402,47 @@ def _parse_album(payload: dict, requested_id: str) -> "YandexMusicAlbum":
 
 
 # --- Публичный интерфейс --------------------------------------------------
+def search_albums(query: str) -> list[AlbumSearchResult]:
+    query = query.strip()
+    if not query:
+        return []
+    params = urlencode({"text": query, "type": "album", "page": 0})
+    payload = _get_json(f"{API_BASE}/search?{params}")
+    result = payload.get("result")
+    if not isinstance(result, dict):
+        raise YandexMusicError(UNEXPECTED_MSG)
+    albums = result.get("albums")
+    if albums is None:
+        return []
+    items = albums.get("results") if isinstance(albums, dict) else None
+    if not isinstance(items, list):
+        raise YandexMusicError(UNEXPECTED_MSG)
+
+    results = []
+    seen = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        album_id = str(item.get("id") or "")
+        title = item.get("title")
+        release_type = str(item.get("type") or "")
+        if (not album_id.isascii() or not album_id.isdigit() or album_id in seen
+                or not isinstance(title, str) or not title.strip() or release_type.casefold() == "podcast"):
+            continue
+        raw_artists = item.get("artists")
+        artists = tuple(_dedup([
+            artist["name"].strip() for artist in raw_artists
+            if isinstance(artist, dict) and isinstance(artist.get("name"), str)
+        ])) if isinstance(raw_artists, list) else ()
+        year = str(item.get("year") or "")
+        results.append(AlbumSearchResult(album_id, _append_version(title.strip(), str(item.get("version") or "")),
+                                         artists, year if len(year) == 4 and year.isdigit() else "", release_type))
+        seen.add(album_id)
+        if len(results) == SEARCH_LIMIT:
+            break
+    return results
+
+
 def fetch_album(album_id: str) -> YandexMusicAlbum:
     """id альбома (число) → данные альбома.
 

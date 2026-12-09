@@ -818,6 +818,25 @@ QListView#completionList::item {{ padding: 6px 12px; }}
     color: #8090ae;
 }}
 
+#catalogResults {{
+    background-color: {BG_INPUT};
+    border: 1px solid {BORDER};
+    border-radius: 12px;
+    padding: 4px;
+    outline: none;
+}}
+#catalogResults::item {{
+    padding: 3px 8px;
+    border-radius: 7px;
+}}
+#catalogResults::item:hover {{
+    background-color: {BG_HOVER};
+}}
+#catalogResults::item:selected {{
+    background-color: {ACCENT_SOFT};
+    color: {TEXT};
+}}
+
 #ghostButton {{
     background-color: {BG_INPUT};
     border: 1px solid {BORDER};

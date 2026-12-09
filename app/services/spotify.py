@@ -10,7 +10,7 @@
     около часа и кэшируется в памяти процесса; новый запрашивается
     заранее (за 2 минуты до истечения);
   • ключи (Client ID / Client Secret) читаются из
-    data/spotify_credentials.json (пишет окно ввода ключей) либо из
+    ранее настроенного data/spotify_credentials.json либо из
     переменных окружения MUSICRATING_SPOTIFY_CLIENT_ID /
     MUSICRATING_SPOTIFY_CLIENT_SECRET (приоритет — для тестов);
   • жанры у альбомов/артистов Spotify больше не отдаются (поле
@@ -27,10 +27,9 @@
     адреса альбома прямо в HTML;
   • Spotify недоступен из России (сервис сам ушёл из РФ, домены
     блокируются): если у пользователя есть прокси/VPN с выходом
-    не из РФ, его можно указать в окне ключей — ВСЕ запросы к
-    Spotify (токен, API, обложки) пойдут через него, а Deezer и
-    YouTube Music продолжат работать напрямую. Прокси хранится
-    рядом с ключами в data/spotify_credentials.json (поле «proxy»).
+    не из РФ, Spotify может использовать ранее настроенный прокси
+    из поля «proxy» файла data/spotify_credentials.json. Он применяется
+    к токенам, запросам каталога и загрузке обложек Spotify.
 
 Пагинация треков: в ответе /v1/albums/{id} сразу приходят до 50
 треков; остальные добираются по абсолютной ссылке tracks.next.
@@ -60,6 +59,7 @@ from PySide6.QtNetwork import (
     QNetworkRequest,
 )
 
+from app.models import AlbumSearchResult
 from app.services.network_feedback import with_vpn_hint
 
 API_BASE = os.environ.get(
@@ -72,6 +72,8 @@ REQUEST_TIMEOUT_MS = 12000
 TOKEN_EXPIRY_MARGIN_S = 120     # обновлять токен заранее, с запасом
 MAX_ARTIST_PHOTO_LOOKUPS = 30   # кап запросов фото (у сборок их десятки)
 MAX_TRACK_PAGES = 10            # кап страниц треклиста (по 50 треков)
+SEARCH_LIMIT = 10
+SEARCH_QUERY_LIMIT = 160
 # spotify.link без браузерного UA отдаёт HTML вместо редиректа
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -91,13 +93,12 @@ NOT_ALBUM_MSG = (
 )
 _NO_CONNECTION_MSG = with_vpn_hint("Нет соединения со Spotify. Проверьте интернет.")
 # Тексты, означающие, что Spotify НЕ ДОСТУПЕН (сеть/блокировка, а не
-# неверная ссылка/ключи) — окно создания по ним открывает страницу
-# ключей с полем прокси
+# неверная ссылка или ключи).
 CONNECTION_MESSAGES = (
     _NO_CONNECTION_MSG,
     with_vpn_hint("Не удалось связаться со Spotify. Проверьте интернет."),
 )
-NO_CREDENTIALS_MSG = "Укажите ключи Spotify, чтобы загружать альбомы по ссылкам."
+NO_CREDENTIALS_MSG = "Доступ к Spotify не настроен."
 BAD_CREDENTIALS_MSG = (
     "Spotify не принял ключи: проверьте Client ID и Client Secret."
 )
@@ -241,7 +242,7 @@ def parse_proxy(text: str) -> tuple[QNetworkProxy | None, str]:
     return proxy, ""
 
 
-_proxy: QNetworkProxy | None = None   # None — напрямую (как в системе)
+_proxy: QNetworkProxy | None = None   # None — использовать сохранённую конфигурацию
 
 
 def apply_proxy(text: str) -> str:
@@ -255,10 +256,9 @@ def apply_proxy(text: str) -> str:
     proxy, error = parse_proxy(text)
     if error:
         return error
-    _proxy = proxy
+    _proxy = proxy if proxy is not None else QNetworkProxy()
     if _nam is not None:
-        # QNetworkProxy() без аргументов — системное поведение по умолчанию
-        _nam.setProxy(proxy if proxy is not None else QNetworkProxy())
+        _nam.setProxy(_proxy)
     return ""
 
 
@@ -274,8 +274,9 @@ def _manager() -> QNetworkAccessManager:
         _nam.setRedirectPolicy(
             QNetworkRequest.RedirectPolicy.NoLessSafeRedirectPolicy
         )
-        if _proxy is not None:
-            _nam.setProxy(_proxy)
+        proxy = _proxy if _proxy is not None else parse_proxy(load_proxy())[0]
+        if proxy is not None:
+            _nam.setProxy(proxy)
     return _nam
 
 
@@ -533,6 +534,46 @@ def _best_image(images: list) -> str | None:
     return str(max(
         candidates, key=lambda image: image.get("width") or 0
     )["url"])
+
+
+def search_albums(query: str, *, catalog=None) -> list[AlbumSearchResult]:
+    """Поиск релизов. Полные данные загружаются после выбора результата."""
+    query = query.strip()
+    if not query:
+        return []
+    if len(query) > SEARCH_QUERY_LIMIT:
+        raise SpotifyError("Сократите запрос до 160 символов.")
+    if catalog is None:
+        params = urlencode({"q": query, "type": "album", "limit": SEARCH_LIMIT})
+        payload = _get_json(f"{API_BASE}/v1/search?{params}", _get_token())
+    else:
+        payload = catalog.request("spotify-search", query=query)
+
+    albums = payload.get("albums")
+    items = albums.get("items") if isinstance(albums, dict) else None
+    if not isinstance(items, list):
+        raise SpotifyError(UNEXPECTED_MSG)
+
+    results = []
+    seen = set()
+    for item in items[:SEARCH_LIMIT]:
+        if not isinstance(item, dict):
+            continue
+        album_id = item.get("id")
+        title = item.get("name")
+        if (not isinstance(album_id, str) or not re.fullmatch(r"[A-Za-z0-9]{22}", album_id)
+                or album_id in seen or not isinstance(title, str) or not title.strip()):
+            continue
+        raw_artists = item.get("artists")
+        artists = tuple(
+            artist["name"].strip() for artist in raw_artists
+            if isinstance(artist, dict) and isinstance(artist.get("name"), str) and artist["name"].strip()
+        ) if isinstance(raw_artists, list) else ()
+        year = str(item.get("release_date") or "")[:4]
+        results.append(AlbumSearchResult(album_id, title.strip(), artists, year if year.isdigit() else "",
+                                           item.get("album_type") or ""))
+        seen.add(album_id)
+    return results
 
 
 def fetch_album(album_id: str, *, catalog=None) -> "SpotifyAlbum":

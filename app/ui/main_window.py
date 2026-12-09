@@ -556,7 +556,7 @@ class MainWindow(QMainWindow):
 
     # --- Мастер создания альбома (полнооконный оверлей) ---
     def open_create_choice(self) -> None:
-        """Открыть выбор создания альбома вручную или по ссылке."""
+        """Открыть ручное создание, импорт по ссылке или поиск в каталоге."""
         self.search_panel.hide()
         if self._choice_overlay is None:
             catalog = MusicCatalog(self._cloud_upload.catalog_session, self)

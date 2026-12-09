@@ -61,7 +61,9 @@ dialogs/autofill_tip_dialog.py). Метка снятся, как только
   удаления (ховер — как у плиток альбомов).
 """
 
-from PySide6.QtCore import QRegularExpression, QStringListModel, Qt, Signal
+from dataclasses import replace
+
+from PySide6.QtCore import QRegularExpression, Qt, Signal
 from PySide6.QtGui import QKeySequence, QRegularExpressionValidator, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -145,6 +147,7 @@ class CreateAlbumOverlay(QWidget):
         # только они — добавленное руками остаётся обычным
         self._auto_artist_ids: set[int] = set()
         self._auto_track_ids: set[int] = set()
+        self._imported_artists: dict[str, ArtistDraft] = {}
 
         root = QVBoxLayout(self)
         root.setContentsMargins(32, 28, 32, 24)
@@ -648,7 +651,10 @@ class CreateAlbumOverlay(QWidget):
             self._track_overlay.artist_created.connect(
                 lambda _name: self._refresh_completer()
             )
-        self._track_overlay.open(preset_artists=self.draft.artists)
+        self._track_overlay.open(
+            preset_artists=self.draft.artists,
+            imported_artists=self._imported_artists,
+        )
 
     def _on_track_added(self, track: TrackDraft) -> None:
         self.draft.tracks.append(track)
@@ -757,7 +763,7 @@ class CreateAlbumOverlay(QWidget):
             self.hide()
             self.album_updated.emit(album)
             return
-        album = STORE.add_album(self.draft)
+        album = STORE.add_album(self.draft, save_imported_artists=self._auto_filled)
         self.hide()
         self.album_created.emit(album)
 
@@ -839,11 +845,9 @@ class CreateAlbumOverlay(QWidget):
     ) -> None:
         """Заполнить мастер данными источника (после reset()).
 
-        Обложка и фото исполнителей скачиваются в data/covers;
-        новые исполнители сразу попадают в базу (их сможет
-        проверить пользователь — об этом предупреждает отдельное
-        окно). Жанр — если источник его вернул (Spotify жанров
-        не отдаёт). На время скачивания мастер заблокирован:
+        Обложка и фото скачиваются для предпросмотра, а исполнители
+        хранятся в черновике до создания альбома. Жанр заполняется,
+        если источник его вернул. На время скачивания мастер заблокирован:
         Esc и клики не могут закрыть его посреди заполнения.
 
         После заполнения поля помечаются: жёлтый «!» — вероятнее
@@ -888,22 +892,24 @@ class CreateAlbumOverlay(QWidget):
                     photo_cache[url] = data.download_image(url)
                 return photo_cache[url]
 
-            # Исполнители альбома: новые — сразу в базу (с фото)
-            self.draft.artists = [
-                self._ensure_artist(name, data.photos.get(name), photo_of)
-                for name in data.artist_names
-            ]
+            def imported_artist(name: str) -> ArtistDraft:
+                key = name.strip().casefold()
+                if key not in self._imported_artists:
+                    artist = STORE.find_artist(name)
+                    current_photo = artist.photo_path if artist is not None else None
+                    self._imported_artists[key] = ArtistDraft(
+                        name=artist.name if artist is not None else name.strip(),
+                        genre=artist.genre if artist is not None else "",
+                        photo_path=current_photo or photo_of(data.photos.get(name)),
+                        existing=artist is not None,
+                    )
+                return replace(self._imported_artists[key])
 
-            # Треки: исполнители трека тоже попадают в базу
+            self.draft.artists = [imported_artist(name) for name in data.artist_names]
             self.draft.tracks = [
                 TrackDraft(
                     title=track.title,
-                    artists=[
-                        self._ensure_artist(
-                            name, data.photos.get(name), photo_of
-                        )
-                        for name in track.artists
-                    ],
+                    artists=[imported_artist(name) for name in track.artists],
                 )
                 for track in data.tracks
             ]
@@ -921,29 +927,11 @@ class CreateAlbumOverlay(QWidget):
         self._auto_artist_ids = {id(a) for a in self.draft.artists}
         self._auto_track_ids = {id(t) for t in self.draft.tracks}
         self.draft.source_id = data.album_id
+        self._refresh_completer()
         self._rebuild_artist_chips()
         self._rebuild_tracks()
         self._sync_draft()
         self._apply_auto_marks()
-
-    def _ensure_artist(self, name: str, photo_url: str | None,
-                       get_photo) -> ArtistDraft:
-        """Исполнитель в базе (добавить при необходимости) → черновик."""
-        artist = STORE.find_artist(name)
-        photo_path = get_photo(photo_url) if artist is None or not artist.photo_path else None
-        if artist is None:
-            STORE.add_artist(name, photo_path=photo_path)
-            return ArtistDraft(
-                name=name, genre="", photo_path=photo_path, existing=True
-            )
-        if photo_path and not artist.photo_path:
-            STORE.update_artist_photo(artist, photo_path)
-        return ArtistDraft(
-            name=artist.name,
-            genre=artist.genre,
-            photo_path=artist.photo_path,
-            existing=True,
-        )
 
     # --- Цветные метки автозаполнения --------------------------------
     def _repolish(self, widget: QWidget) -> None:
@@ -1158,9 +1146,9 @@ class CreateAlbumOverlay(QWidget):
         self.input_search.setCompleter(self._completer)
 
     def _refresh_completer(self) -> None:
-        self._completer.setModel(
-            QStringListModel(STORE.artist_names(), self._completer)
-        )
+        names = STORE.artist_names()
+        names.extend(a.name for a in self._imported_artists.values() if not a.existing)
+        self._completer.model().setStringList(list(dict.fromkeys(names)))
 
     def _hide_search_hint(self, *_args) -> None:
         self.lbl_search_hint.hide()
@@ -1170,11 +1158,12 @@ class CreateAlbumOverlay(QWidget):
         return any(a.name.casefold() == low for a in self.draft.artists)
 
     def _add_existing_artist(self) -> None:
-        """Добавить исполнителя ТОЛЬКО если он есть в базе."""
+        """Добавить исполнителя из библиотеки или данных импорта."""
         name = self.input_search.text().strip()
         if not name:
             return
-        artist = STORE.find_artist(name)
+        imported = self._imported_artists.get(name.casefold())
+        artist = imported or STORE.find_artist(name)
         if artist is None:
             self.lbl_search_hint.setText(
                 "Такого исполнителя нет в базе — добавьте его как нового."
@@ -1185,7 +1174,7 @@ class CreateAlbumOverlay(QWidget):
             name=artist.name,
             genre=artist.genre,
             photo_path=artist.photo_path,
-            existing=True,
+            existing=imported.existing if imported is not None else True,
         ))
         self.input_search.clear()
         self._rebuild_artist_chips()
@@ -1344,6 +1333,8 @@ class CreateAlbumOverlay(QWidget):
         self._dup_active = False
         self._auto_artist_ids = set()
         self._auto_track_ids = set()
+        self._imported_artists.clear()
+        self._refresh_completer()
         # Внутренние окна не должны переживать открытие
         for overlay in (self._warn_overlay, self._tip_overlay,
                         self._exit_overlay):

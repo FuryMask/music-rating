@@ -17,6 +17,7 @@ let providerCalls = 0;
 let tokenCalls = 0;
 let validNext = true;
 let spotifyAllowed = true;
+const searchQuery = "Кино & artist:Цой";
 
 globalThis.fetch = async (input, { headers }) => {
   const url = new URL(input);
@@ -35,6 +36,15 @@ globalThis.fetch = async (input, { headers }) => {
   if (url.origin === "https://api.spotify.com") {
     assert.equal(headers.Authorization, "Bearer fixture-spotify-token");
     if (!spotifyAllowed) return Response.json({}, { status: 403 });
+    if (url.pathname === "/v1/search") {
+      assert.deepEqual(Object.fromEntries(url.searchParams), {
+        q: searchQuery, type: "album", limit: "10", market: "US",
+      });
+      return Response.json({ albums: { items: [
+        { id: albumId, name: "Альбом", release_date: "1989-01-02", album_type: "album",
+          artists: [artist], extra: "provider-only data" },
+      ] } });
+    }
     if (url.pathname === `/v1/albums/${albumId}`) assert.equal(url.searchParams.get("market"), "US");
     if (url.pathname === `/v1/albums/${albumId}`) return Response.json({
       name: "Альбом", album_type: "album", artists: [artist], tracks: { items: [track("Первый")], next: validNext ?
@@ -62,7 +72,17 @@ assert.equal((await call(spotify)).status, 401);
 assert.equal((await call(spotify, "fake")).status, 401);
 assert.equal((await call(spotify, "other-user")).status, 403);
 assert.equal((await call({ ...spotify, id: "../token" }, "member-token")).status, 400);
+const search = { action: "spotify-search", query: `  ${searchQuery}  ` };
+assert.equal((await call(search)).status, 401);
+assert.equal((await call(search, "other-user")).status, 403);
+assert.equal((await call({ ...search, query: " " }, "member-token")).status, 400);
+assert.equal((await call({ ...search, query: "a".repeat(161) }, "member-token")).status, 400);
 assert.equal(providerCalls, 0);
+
+const found = await (await call(search, "member-token")).json();
+assert.deepEqual(found.albums.items, [{
+  id: albumId, name: "Альбом", release_date: "1989-01-02", album_type: "album", artists: [{ name: artist.name }],
+}]);
 
 const album = await (await call(spotify, "member-token")).json();
 assert.deepEqual(album.album.tracks.items.map(({ name }) => name), ["Первый", "Второй"]);
@@ -79,7 +99,7 @@ const songs = await (await call({ action: "genius-songs", ids: [17, 18, 17] }, "
 assert.deepEqual(Object.keys(songs), ["17"]);
 assert.equal(songs[17].response.song.featured_artists[0].name, "Гость");
 assert.equal(songs[17].response.song.unused_field, undefined);
-assert.doesNotMatch(JSON.stringify({ album, songs }), /fixture-(spotify|genius)-/);
+assert.doesNotMatch(JSON.stringify({ found, album, songs }), /fixture-(spotify|genius)-/);
 delete env.GENIUS_ACCESS_TOKEN;
 const unconfigured = await call({ action: "genius-songs", ids: [17] }, "member-token");
 assert.equal(unconfigured.status, 503);

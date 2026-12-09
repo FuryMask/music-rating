@@ -21,12 +21,13 @@
 Ничего системного: это дочерние QWidget, а не QDialog.
 """
 
+from dataclasses import replace
+
 from PySide6.QtCore import (
     QEasingCurve,
     QParallelAnimationGroup,
     QPropertyAnimation,
     QPoint,
-    QStringListModel,
     Qt,
     Signal,
 )
@@ -88,6 +89,7 @@ class TrackDialogOverlay(QWidget):
         self._bg: QPixmap | None = None
         self._groups: dict[QWidget, QParallelAnimationGroup] = {}
         self._track_artists: list[ArtistDraft] = []
+        self._imported_artists: dict[str, ArtistDraft] = {}
         self._artist_photo_path: str | None = None
         self._artist_open = False
 
@@ -202,9 +204,9 @@ class TrackDialogOverlay(QWidget):
         self.input_track_artist.setCompleter(self._completer)
 
     def _refresh_completer(self) -> None:
-        self._completer.setModel(
-            QStringListModel(STORE.artist_names(), self._completer)
-        )
+        names = STORE.artist_names()
+        names.extend(a.name for a in self._imported_artists.values() if not a.existing)
+        self._completer.model().setStringList(list(dict.fromkeys(names)))
 
     # ==================================================================
     # Карточка «Новый исполнитель»
@@ -303,13 +305,14 @@ class TrackDialogOverlay(QWidget):
         return any(a.name.casefold() == low for a in self._track_artists)
 
     def _add_existing(self, name: str | None = None) -> None:
-        """Добавить исполнителя ТОЛЬКО если он есть в базе."""
+        """Добавить исполнителя из библиотеки или данных импорта."""
         text = (
             name if name is not None else self.input_track_artist.text()
         ).strip()
         if not text:
             return
-        artist = STORE.find_artist(text)
+        imported = self._imported_artists.get(text.casefold())
+        artist = imported or STORE.find_artist(text)
         if artist is None:
             self.lbl_track_hint.setText(
                 "Такого исполнителя нет в базе — создайте его через «+»."
@@ -326,7 +329,7 @@ class TrackDialogOverlay(QWidget):
             name=artist.name,
             genre=artist.genre,
             photo_path=artist.photo_path,
-            existing=True,
+            existing=imported.existing if imported is not None else True,
         ))
         self.input_track_artist.clear()
         self.lbl_track_hint.hide()
@@ -460,7 +463,12 @@ class TrackDialogOverlay(QWidget):
     # ==================================================================
     # Открытие / закрытие
     # ==================================================================
-    def open(self, preset_artists: list[ArtistDraft] | None = None) -> None:
+    def open(
+        self,
+        preset_artists: list[ArtistDraft] | None = None,
+        *,
+        imported_artists: dict[str, ArtistDraft] | None = None,
+    ) -> None:
         """Показать: блюр-фон → карточка трека поднимается из низа.
 
         preset_artists — исполнители, закреплённые за альбомом: они
@@ -471,18 +479,11 @@ class TrackDialogOverlay(QWidget):
         self._bg = _make_blurred(parent.grab())
         self.setGeometry(parent.rect())
 
+        self._imported_artists = imported_artists or {}
         self._reset_all()
         if preset_artists:
             # Копии: чипы трека независимы от чипов шага «Исполнители»
-            self._track_artists = [
-                ArtistDraft(
-                    name=a.name,
-                    genre=a.genre,
-                    photo_path=a.photo_path,
-                    existing=True,
-                )
-                for a in preset_artists
-            ]
+            self._track_artists = [replace(artist) for artist in preset_artists]
             self._rebuild_chips()
         self._artist_open = False
         self.artist_card.hide()

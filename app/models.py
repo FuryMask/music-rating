@@ -6,6 +6,7 @@ Album/Artist — сохраняемые сущности (база — SQL, data
 """
 
 import zlib
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 # Приглушённые тёмные тона для обложек-заглушек (без синего/индиго)
@@ -109,6 +110,15 @@ def release_type_label(value: str) -> str:
     }.get(value.casefold(), value[:80])
 
 
+@dataclass(frozen=True)
+class AlbumSearchResult:
+    album_id: str
+    title: str
+    artists: tuple[str, ...]
+    year: str
+    release_type: str
+
+
 @dataclass
 class AlbumDraft:
     """Черновик создаваемого альбома (мастер создания, шаги 1–3)."""
@@ -122,6 +132,11 @@ class AlbumDraft:
     tracks: list[TrackDraft] = field(default_factory=list)    # шаг 3
     source_id: str = ""      # id источника («spotify:<id>» или id Deezer)
     release_type: str = ""
+
+    def artist_credits(self) -> Iterator[ArtistDraft]:
+        yield from self.artists
+        for track in self.tracks:
+            yield from track.artists
 
 
 @dataclass
