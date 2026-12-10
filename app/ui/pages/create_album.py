@@ -96,6 +96,7 @@ from app.services.yandex_music import YandexMusicAlbum
 from app.services.ytmusic import YTMusicAlbum
 from app.store import STORE
 from app.theme import RATING_YELLOW
+from app.ui.dialogs.album_import_progress import AlbumImportProgress
 from app.ui.dialogs.autofill_tip_dialog import AutofillTipOverlay
 from app.ui.dialogs.autofill_warning_dialog import AutofillWarningOverlay
 from app.ui.dialogs.exit_confirm_dialog import ExitConfirmOverlay
@@ -128,8 +129,9 @@ class CreateAlbumOverlay(QWidget):
     album_created = Signal(object)  # Album — «Создать» сохранил в базу
     album_updated = Signal(object)  # Album — «Сохранить» обновил альбом
 
-    def __init__(self, parent: QWidget) -> None:
+    def __init__(self, parent: QWidget, *, import_progress: AlbumImportProgress | None = None) -> None:
         super().__init__(parent)
+        self.import_progress = import_progress or AlbumImportProgress(self)
         self.setObjectName("createOverlay")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.draft = AlbumDraft()
@@ -872,17 +874,18 @@ class CreateAlbumOverlay(QWidget):
                 self._set_release_type(release_type)
 
             self.setEnabled(False)
-            # Обложка: скачиваем и показываем в карточке
+            names: dict[str, str] = {}
+            for name in (*data.artist_names, *(credit for track in data.tracks for credit in track.artists)):
+                names.setdefault(name.strip().casefold(), name)
+            known_artists = {key: STORE.find_artist(name) for key, name in names.items()}
+            photo_urls = {
+                url for key, artist in known_artists.items()
+                if (artist is None or not artist.photo_path) and (url := data.photos.get(names[key]))
+            }
             if data.cover_url:
-                cover_path = data.download_image(data.cover_url)
-                if cover_path:
-                    self.draft.cover_path = cover_path
-                    self.cover_card.set_photo_file(
-                        str(STORE.resolve(cover_path))
-                    )
-
-            # Фото исполнителей качаются один раз на уникальный URL:
-            # один артист в нескольких треках не дублирует загрузки
+                photo_urls.add(data.cover_url)
+            if photo_urls:
+                self.import_progress.open("Загрузка обложки и фотографий…", measured=True)
             photo_cache: dict[str, str | None] = {}
 
             def photo_of(url: str | None) -> str | None:
@@ -890,12 +893,17 @@ class CreateAlbumOverlay(QWidget):
                     return None
                 if url not in photo_cache:
                     photo_cache[url] = data.download_image(url)
+                    self.import_progress.report(len(photo_cache) * 100 // len(photo_urls))
                 return photo_cache[url]
+
+            if cover_path := photo_of(data.cover_url):
+                self.draft.cover_path = cover_path
+                self.cover_card.set_photo_file(str(STORE.resolve(cover_path)))
 
             def imported_artist(name: str) -> ArtistDraft:
                 key = name.strip().casefold()
                 if key not in self._imported_artists:
-                    artist = STORE.find_artist(name)
+                    artist = known_artists[key]
                     current_photo = artist.photo_path if artist is not None else None
                     self._imported_artists[key] = ArtistDraft(
                         name=artist.name if artist is not None else name.strip(),
@@ -916,6 +924,7 @@ class CreateAlbumOverlay(QWidget):
         finally:
             # Мастер снова активен, правки пользователя больше не
             # являются продолжением программного заполнения
+            self.import_progress.hide()
             self.setEnabled(True)
             self._auto_filling = False
 

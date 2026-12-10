@@ -5,6 +5,7 @@ import json
 import mimetypes
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -116,6 +117,8 @@ def snapshot_library(store) -> list[LibraryItem]:
         }
         if album.release_type:
             payload["release_type"] = album.release_type
+        if album.excluded_tracks:
+            payload["excluded_tracks"] = sorted(album.excluded_tracks)
         label = " — ".join(filter(None, (album.title, album.artists_text)))
         images = attach(payload, {"cover": album.cover_path})
         items.append(LibraryItem("album", album.id, label, payload, images))
@@ -293,9 +296,13 @@ class CloudLibrary:
         except ValueError:
             raise CloudError("Supabase вернул некорректные итоги года.") from None
 
-    def shared_upload(self, session: CloudSession, items: list[LibraryItem]) -> None:
+    def shared_upload(self, session: CloudSession, items: list[LibraryItem], *,
+                      progress: Callable[[int, int], None] | None = None) -> None:
         images = {image.digest: image for item in items for image in item.artwork}
-        for image in images.values():
+        total = len(images) + int(bool(items))
+        if progress is not None and total:
+            progress(0, total)
+        for done, image in enumerate(images.values(), 1):
             data = image.path.read_bytes()
             if hashlib.sha256(data).hexdigest() != image.digest:
                 raise CloudError("Обложка или фото изменились. Повторите загрузку.")
@@ -305,8 +312,12 @@ class CloudLibrary:
             except CloudError as error:
                 if error.expired or self.download_artwork(session, image.digest) != data:
                     raise
+            if progress is not None:
+                progress(done, total)
         if items:
             self._request(SHARED_UPLOAD, body={"p_items": [item.record() for item in items]}, session=session)
+            if progress is not None:
+                progress(total, total)
 
     def download_artwork(self, session: CloudSession, digest: str, *, personal: bool = False) -> bytes:
         path = f"{ARTWORK}/{session.user_id}" if personal else SHARED_ARTWORK

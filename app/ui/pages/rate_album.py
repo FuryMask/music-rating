@@ -30,6 +30,7 @@ import sqlite3
 
 from PySide6.QtCore import (
     QSize,
+    QSignalBlocker,
     Qt,
     QTimer,
     Signal,
@@ -61,7 +62,8 @@ from app.ui.widgets.cover_view import CoverView
 from app.ui.widgets.flow_layout import FlowLayout
 from app.ui.widgets.glass import line_icon
 from app.ui.widgets.hoverable import HOVER_MS, HoverButton
-from app.ui.widgets.motion import SmoothScrollArea
+from app.ui.widgets.mini_player import MiniPlayer, MiniPlayerTransition
+from app.ui.widgets.motion import SmoothScrollArea, reduced_motion
 from app.ui.widgets.track_row import TRACK_INDEX_WIDTH, TRACK_ROW_HEIGHT
 from app.ui.widgets.toast import KIND_ERROR, notify
 from app.ui.widgets.user_avatar import user_avatar_icon
@@ -73,8 +75,10 @@ RATE_CELL_H = 30                 # высота клетки оценки
 RATE_ARTISTS_W = 150             # ширина колонки исполнителей трека
 RATE_STEP_NAMES = ["Участники", "Оценки", "Итоги"]
 GUEST_RATERS = {
-    name.casefold(): name for name in ("Кирилл", "Стёпа", "Илюха", "Ярик", "Бегемот")
+    name.casefold(): name for name in ("Стёпа", "Илюха")
 }
+HIDDEN_RATERS = {"кирилл", "ярик", "бегемот"}
+SKIP_MARKS = {"-", "−", "–", "—"}
 SECRET_VALUE = 11.0              # «секретная» оценка
 RATE_MAX = 11.0                  # максимум клетки (11 — секретная)
 RATE_TITLE_MAX = 480             # перенос длинного названия на «Итогах»
@@ -83,7 +87,7 @@ STATS_LEFT_PAD = 6               # запас ширины левой колон
 
 
 class RateCellValidator(QValidator):
-    """Клетка оценки: разрешает ТОЛЬКО число 0–11 с одной десятой.
+    """Клетка оценки: число 0–11 с одной десятой или знак пропуска.
 
     Шаг 0.1 (не больше одного знака после точки/запятой), значения
     выше 11 ввести невозможно — лишний символ отбрасывается ещё на
@@ -92,7 +96,7 @@ class RateCellValidator(QValidator):
 
     def validate(self, text: str, pos: int):
         cleaned = text.strip().replace(",", ".")
-        if not cleaned:
+        if not cleaned or cleaned in SKIP_MARKS:
             return (QValidator.State.Acceptable, text, pos)
         head, dot, tail = cleaned.partition(".")
         if (
@@ -166,8 +170,15 @@ class RateAlbumOverlay(QWidget):
         self._values: list[list[float | None]] = []
         self._cells: list[list[QLineEdit]] = []
         self._avg_labels: list[QLabel] = []
+        self._excluded_tracks: set[int] = set()
+        self._remove_overlay: ExitConfirmOverlay | None = None
+        self._pending_rater: str | None = None
         self._exit_overlay: ExitConfirmOverlay | None = None
         self._player: ListenAndRatePage | None = None
+        self._mini_player: MiniPlayer | None = None
+        self._mini_transition: MiniPlayerTransition | None = None
+        self._minimized = False
+        self._resume_fullscreen = False
         self._playback_choice: PlaybackChoiceDialog | None = None
         self._player_cells: list[QLineEdit] = []
         self._player_track = -1
@@ -288,7 +299,8 @@ class RateAlbumOverlay(QWidget):
         holder = self.raters_flow.parentWidget()
         cloud_keys = {name.casefold(): key for key, name in self._cloud_members.items()}
         previous_options = self._rater_options
-        self._rater_options = dict(self._cloud_members)
+        self._rater_options = {key: name for key, name in self._cloud_members.items()
+                               if name.strip().casefold() not in HIDDEN_RATERS}
         self._rater_options.update(
             (key, name) for key, name in GUEST_RATERS.items() if key not in cloud_keys
         )
@@ -311,6 +323,8 @@ class RateAlbumOverlay(QWidget):
                     selected.add(replacement)
             self._selected = selected
         for key, name in self._rater_options.items():
+            if name.strip().casefold() in HIDDEN_RATERS:
+                continue
             btn = RaterChip(name, holder, avatar=self._member_avatars.get(key, ""))
             btn.setObjectName("raterChip")
             btn.setChecked(key in self._selected)
@@ -331,8 +345,41 @@ class RateAlbumOverlay(QWidget):
     def _on_rater_toggled(self, name: str, checked: bool) -> None:
         if checked:
             self._selected.add(name)
+        elif self._editing and self._rater_has_scores(name):
+            with QSignalBlocker(self.rater_buttons[name]):
+                self.rater_buttons[name].setChecked(True)
+            self._pending_rater = name
+            if self._remove_overlay is None:
+                self._remove_overlay = ExitConfirmOverlay(
+                    self, title="Удалить участника?",
+                    body="Внимание! Этим действием вы можете стереть все оценки этого участника на альбоме.",
+                    exit_text="Удалить", stay_text="Отмена",
+                )
+                self._remove_overlay.confirmed.connect(self._confirm_rater_removal)
+            self._remove_overlay.open()
         else:
             self._selected.discard(name)
+        self._update_next_state()
+
+    def _rater_has_scores(self, key: str) -> bool:
+        saved = self._album.ratings
+        if saved is not None and any(
+            (saved.rater_id(index) or name.casefold()) in (key, self._rater_options[key].casefold())
+            and saved.participant_average(index) is not None
+            for index, name in enumerate(saved.rater_names)
+        ):
+            return True
+        if key in self._rater_keys:
+            column = self._rater_keys.index(key)
+            return any(row[column] is not None for row in self._values)
+        return False
+
+    def _confirm_rater_removal(self) -> None:
+        key, self._pending_rater = self._pending_rater, None
+        self._selected.discard(key)
+        if key in self.rater_buttons:
+            with QSignalBlocker(self.rater_buttons[key]):
+                self.rater_buttons[key].setChecked(False)
         self._update_next_state()
 
     # ================= Этап 2: оценивание =================
@@ -440,7 +487,10 @@ class RateAlbumOverlay(QWidget):
             # в клетках (setText безопасно перепроверит те же значения)
             for c_index, cell in enumerate(cells):
                 value = self._values[t_index][c_index]
-                if value is not None:
+                if t_index in self._excluded_tracks:
+                    with QSignalBlocker(cell):
+                        cell.setText("-")
+                elif value is not None:
                     cell.setText(_fmt(value))
             self.grid_v.addWidget(row)
 
@@ -526,6 +576,7 @@ class RateAlbumOverlay(QWidget):
                 cell.setFixedSize(RATE_CELL_W, RATE_CELL_H)
                 cell.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 cell.setPlaceholderText("—")
+                cell.setToolTip("Введите «-», чтобы исключить трек из оценки для всех.")
                 # Валидатор отбрасывает ввод выше 11 и лишние десятые
                 # (ввести оценку больше 11 НЕВОЗМОЖНО — Task 19, п. 5)
                 cell.setValidator(RateCellValidator(cell))
@@ -548,6 +599,11 @@ class RateAlbumOverlay(QWidget):
             return  # сетка ещё собирается — клеток нет (страховка)
         cell = self._cells[row][column]
         text = cell.text()
+        excluded = text.strip() in SKIP_MARKS
+        if excluded or row in self._excluded_tracks:
+            self._set_track_excluded(row, column, excluded)
+            if excluded:
+                return
         state = ""
         try:
             value = _parse_cell(text)
@@ -592,6 +648,27 @@ class RateAlbumOverlay(QWidget):
                 self._player.set_rating_error(any(
                     field.property("state") == "bad" for field in self._player_cells
                 ))
+        self._refresh_averages()
+        self._update_next_state()
+
+    def _set_track_excluded(self, row: int, column: int, excluded: bool) -> None:
+        if excluded:
+            self._excluded_tracks.add(row)
+        else:
+            self._excluded_tracks.discard(row)
+        self._values[row] = [None] * len(self._raters)
+        for index, field in enumerate(self._cells[row]):
+            text = "-" if excluded else field.text() if index == column else ""
+            fields = [field]
+            if row == self._player_track and index < len(self._player_cells):
+                fields.append(self._player_cells[index])
+            for target in fields:
+                with QSignalBlocker(target):
+                    target.setText(text)
+                self._set_cell_state(target, "")
+        if self._player is not None and row == self._player_track:
+            self._player.set_rating_error(False)
+        self._maybe_hide_rate_hint()
         self._refresh_averages()
         self._update_next_state()
 
@@ -805,9 +882,67 @@ class RateAlbumOverlay(QWidget):
             self._player.closed.connect(self._close_player)
             self._player.completed.connect(self._player_completed)
             self._player.track_changed.connect(self._build_player_cells)
+            self._player.minimize_requested.connect(self._minimize_player)
         self._surface.setCurrentWidget(self._player)
         self._player.setFocus()
         self._player.start(self._album, provider)
+
+    def _minimize_player(self) -> None:
+        if (self._minimized or self._surface.currentWidget() is not self._player
+                or (self._mini_transition is not None and self._mini_transition.isVisible())):
+            return
+        if self._mini_player is None:
+            self._mini_player = MiniPlayer(self.parentWidget())
+            self._mini_player.restore_requested.connect(self.resume_listening)
+            self._mini_player.toggle_requested.connect(self._player.pause_button.click)
+            self._player.playback_controls_changed.connect(self._mini_player.set_playback)
+            self._mini_transition = MiniPlayerTransition(self._mini_player)
+            self._mini_transition.finished.connect(self._show_minimized_player)
+        full = None if reduced_motion() else self.grab()
+        self._minimized = True
+        self._resume_fullscreen = self.window().isFullScreen()
+        self._player.restore_windowed()
+        self.hide()
+        self._mini_player.set_playback(self._player._playing, self._player.pause_button.isEnabled())
+        self._mini_player.open(self._album)
+        if full is not None:
+            cover = self._mini_player.cover.grab()
+            self._mini_player.hide()
+            self._mini_transition.play(full, cover)
+
+    def _show_minimized_player(self) -> None:
+        if self._minimized:
+            self._mini_player.show()
+            self._mini_player.raise_()
+
+    def resume_listening(self) -> bool:
+        if not self._minimized:
+            return False
+        if self._mini_transition.isVisible():
+            return True
+        animate = not reduced_motion() and self._mini_player.isVisible()
+        cover = self._mini_player.cover.grab() if animate else None
+        self._minimized = False
+        self._mini_player.hide()
+        parent = self.parentWidget()
+        backdrop = parent.grab() if animate else None
+        self.setGeometry(parent.rect())
+        self.show()
+        self.raise_()
+        if self._surface.currentWidget() is self._player:
+            self._player.setFocus()
+            if self._resume_fullscreen:
+                self._player.resume_fullscreen()
+        self._resume_fullscreen = False
+        if animate:
+            self._mini_transition.play(self.grab(), cover, backdrop)
+        return True
+
+    def reposition_mini_player(self) -> None:
+        if self._minimized:
+            self._mini_player.reposition()
+        if self._mini_transition is not None and self._mini_transition.isVisible():
+            self._mini_transition.setGeometry(self.parentWidget().rect())
 
     def _build_player_cells(self, track: int) -> None:
         self._player_track = track
@@ -834,6 +969,7 @@ class RateAlbumOverlay(QWidget):
             cell.setAlignment(Qt.AlignmentFlag.AlignCenter)
             cell.setFixedSize(RATE_CELL_W, RATE_CELL_H)
             cell.setPlaceholderText("—")
+            cell.setToolTip("Введите «-», чтобы исключить трек из оценки для всех.")
             cell.setValidator(RateCellValidator(cell))
             original = self._cells[track][column]
             cell.setText(original.text())
@@ -846,7 +982,13 @@ class RateAlbumOverlay(QWidget):
             field.property("state") == "bad" for field in self._player_cells
         ))
 
-    def _close_player(self) -> None:
+    def _close_player(self, *, keep_minimized: bool = False) -> None:
+        if self._mini_transition is not None and not keep_minimized:
+            self._mini_transition.cancel()
+        if self._minimized and not keep_minimized:
+            self._minimized = False
+            self._resume_fullscreen = False
+            self._mini_player.hide()
         if self._playback_choice is not None and self._playback_choice.isVisible():
             self._playback_choice.reject()
         if self._player is not None and self._surface.currentWidget() is self._player:
@@ -859,7 +1001,9 @@ class RateAlbumOverlay(QWidget):
                 self.btn_listen.setFocus()
 
     def _player_completed(self) -> None:
-        self._close_player()
+        self._close_player(keep_minimized=True)
+        if self._minimized:
+            self._mini_player.set_playback(False, False)
         if self.btn_next.isEnabled():
             self.go_to_step(2)
 
@@ -875,7 +1019,7 @@ class RateAlbumOverlay(QWidget):
         album = self._album
         try:
             STORE.rate_album(album, self._raters, self._values, rater_ids=self._rater_ids,
-                             track_removals=True)
+                             track_removals=True, excluded_tracks=self._excluded_tracks)
         except sqlite3.Error:
             notify(self, "Не удалось сохранить оценки в локальной базе.", KIND_ERROR)
             return
@@ -895,7 +1039,7 @@ class RateAlbumOverlay(QWidget):
                 for row_cells in self._cells
                 for cell in row_cells
             )
-            ready = no_bad and (self._editing or ratings.filled_count() > 0)
+            ready = no_bad and (self._editing or bool(self._excluded_tracks) or ratings.filled_count() > 0)
         else:
             ready = True
         self.btn_next.setEnabled(ready)
@@ -923,6 +1067,9 @@ class RateAlbumOverlay(QWidget):
     def _handle_escape(self) -> None:
         if not self.isVisible():
             return
+        if self._remove_overlay is not None and self._remove_overlay.isVisible():
+            self._remove_overlay.close_overlay()
+            return
         if self._exit_overlay is not None and self._exit_overlay.isVisible():
             self._exit_overlay.close_overlay()
             return
@@ -938,7 +1085,11 @@ class RateAlbumOverlay(QWidget):
     def open_for(self, album: Album) -> None:
         """Открыть мастер для альбома (чистое состояние)."""
         self._album = album
-        self._editing = album.rating is not None
+        self._editing = album.rating is not None or bool(album.excluded_tracks)
+        self._excluded_tracks = set(album.excluded_tracks)
+        self._pending_rater = None
+        if self._remove_overlay is not None:
+            self._remove_overlay.close_overlay()
         self.lbl_title.setText("Редактирование оценки" if self._editing else "Оценивание альбома")
         self._selected = set()
         self._raters = []
@@ -958,11 +1109,13 @@ class RateAlbumOverlay(QWidget):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        if self._remove_overlay is not None and self._remove_overlay.isVisible():
+            self._remove_overlay.setGeometry(self.rect())
         if self._exit_overlay is not None and self._exit_overlay.isVisible():
             self._exit_overlay.setGeometry(self.rect())
 
     def hideEvent(self, event) -> None:
-        if self.isHidden() and not event.spontaneous():
+        if self.isHidden() and not self._minimized and not event.spontaneous():
             self._close_player()
         super().hideEvent(event)
 

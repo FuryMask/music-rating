@@ -191,9 +191,9 @@ print("== ФАЗА 6: регрессия мастера и страницы ал
 win.open_rate_album(album_b)
 ro = win._rate_overlay
 wait_overlay(ro)
-guests = ("Кирилл", "Стёпа", "Илюха", "Ярик", "Бегемот")
+guests = ("Стёпа", "Илюха")
 guest_keys = {name.casefold() for name in guests}
-check("плитки содержат облачных участников и пять гостей",
+check("плитки содержат облачных участников и оставшихся гостей",
       set(ro.rater_buttons) == {OTHER_ID, TESTER_ID} | guest_keys
       and {ro.rater_buttons[key].text() for key in guest_keys} == set(guests))
 ro.set_cloud_members({})
@@ -201,8 +201,8 @@ check("без списка из Supabase доступны гости и ране
       set(ro.rater_buttons) == guest_keys | {"тестер"})
 kirill_id = "00000000-0000-0000-0000-000000000005"
 ro.set_cloud_members({OTHER_ID: "Второй", TESTER_ID: "Тестер", kirill_id: "КИРИЛЛ"})
-check("гость с совпадающим именем уступает место облачному профилю",
-      "кирилл" not in ro.rater_buttons and ro.rater_buttons[kirill_id].text() == "КИРИЛЛ")
+check("Кирилл скрыт и в облачном списке выбора",
+      "кирилл" not in ro.rater_buttons and kirill_id not in ro.rater_buttons)
 ro.set_cloud_members({OTHER_ID: "Второй", TESTER_ID: "Тестер"})
 
 # Валидатор и секретная 11 (регрессия Task 19)
@@ -235,6 +235,14 @@ QTest.qWait(30)
 check("вторая 11 того же участника → bad + блокировка",
       rating_cells[2].property("state") == "bad"
       and not ro.btn_next.isEnabled())
+
+ro._cells[1][0].setText("-")
+check("пропуск ставится всем и убирает ранее введённую оценку из среднего",
+      [field.text() for field in ro._cells[1]] == ["-", "-"]
+      and ro._values[1] == [None, None] and ro.btn_next.isEnabled())
+ro._cells[1][1].setText("8")
+check("ввод числа снимает пропуск всего трека",
+      [field.text() for field in ro._cells[1]] == ["", "8"] and 1 not in ro._excluded_tracks)
 
 # «Выйти» из оценивания закрывает мастер
 if ro._exit_overlay is None:
@@ -270,13 +278,14 @@ check("источник: ручной альбом — «Создано вруч
       and not win.album_page.source_icon.isVisible())
 check("для неоценённого альбома доступна кнопка «Оценить»",
       win.album_page.btn_rate.isVisible() and win.album_page.btn_rate.text() == "Оценить")
-STORE.rate_album(manual, ["Кирилл"], [[8.0]])
+STORE.rate_album(manual, ["Илюха"], [[8.0]])
 win.album_page.set_album(manual)
 check("для оценённого альбома доступна кнопка «Редактировать оценку»",
       win.album_page.btn_rate.isVisible() and win.album_page.btn_rate.text() == "Редактировать оценку")
 win.album_page.btn_rate.click()
-check("ранее выбранный участник уже отмечен", ro.rater_buttons["кирилл"].isChecked())
-ro.rater_buttons["кирилл"].setChecked(False)
+check("ранее выбранный участник уже отмечен", ro.rater_buttons["илюха"].isChecked())
+ro.rater_buttons["илюха"].setChecked(False)
+ro._remove_overlay.btn_exit.click()
 ro.btn_next.click()
 check("можно сохранить удаление всех оценок", ro.btn_next.isEnabled())
 ro.btn_next.click()

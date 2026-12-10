@@ -39,6 +39,7 @@ from app.ui.widgets.glass import line_icon
 from app.ui.widgets.hoverable import HoverButton
 from app.ui.widgets.motion import SmoothScrollArea, reduced_motion
 from app.ui.widgets.player_status import PlayerStatus
+from app.ui.widgets.task_progress import TaskProgressBar
 from app.ui.widgets.track_lyrics import TrackLyricsPanel
 
 SHOW_RATINGS_MS = 7000
@@ -172,6 +173,8 @@ class _MediaCall(QRunnable):
 class ListenAndRatePage(QWidget):
     closed = Signal()
     completed = Signal()
+    minimize_requested = Signal()
+    playback_controls_changed = Signal(bool, bool)
     track_changed = Signal(int)
     _media_result = Signal(int, str, object, bool, str)
     _autoplay_result = Signal(int, object, bool)
@@ -221,6 +224,8 @@ class ListenAndRatePage(QWidget):
         self._was_maximized = False
         self._windowed_geometry: QRect | None = None
         self._restoring_window = False
+        self._fullscreen_after_restore = False
+        self._playing = False
         self._foreground_locked = False
         self._foreground_timer = QTimer(self, interval=75)
         self._foreground_timer.timeout.connect(self._check_foreground_guard)
@@ -273,11 +278,17 @@ class ListenAndRatePage(QWidget):
         self.counter = QLabel(self)
         self.counter.setObjectName("stepHint")
         top.addWidget(self.counter)
+        self.minimize_button = self._button("chevron-down", "Свернуть прослушивание")
+        self.minimize_button.clicked.connect(self.minimize_requested.emit)
+        top.addWidget(self.minimize_button)
         header_layout.addLayout(top)
 
         self.status = PlayerStatus(header)
         self.status.text_changed.connect(self._record_activity)
         header_layout.addWidget(self.status)
+        self.load_progress = TaskProgressBar(header)
+        self.load_progress.setFixedWidth(TIMELINE_WIDTH)
+        header_layout.addWidget(self.load_progress, alignment=Qt.AlignmentFlag.AlignHCenter)
         self.wave_status = QLabel(header)
         self.wave_status.setObjectName("stepHint")
         self.wave_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -538,6 +549,12 @@ class ListenAndRatePage(QWidget):
             self._windowed_geometry = window.geometry()
             window.setWindowState(window.windowState() | Qt.WindowState.WindowFullScreen)
 
+    def resume_fullscreen(self) -> None:
+        if self._restoring_window:
+            self._fullscreen_after_restore = True
+        elif not self.window().isFullScreen():
+            self._toggle_fullscreen()
+
     def restore_windowed(self) -> None:
         window = self.window()
         if not window.isFullScreen() or self._restoring_window:
@@ -568,6 +585,9 @@ class ListenAndRatePage(QWidget):
                     _set_native_transitions_disabled(window, False)
                 window.setUpdatesEnabled(updates_enabled)
                 self._restoring_window = False
+                resume, self._fullscreen_after_restore = self._fullscreen_after_restore, False
+                if resume and self.isVisible():
+                    self.resume_fullscreen()
 
             QTimer.singleShot(0, window, finish_restore)
 
@@ -636,7 +656,7 @@ class ListenAndRatePage(QWidget):
         )
         if query != self._lyrics_query:
             self._lyrics_query = query
-            self.lyrics_panel.show_status("Загружаем текст…", allow_import=False)
+            self.lyrics_panel.show_status("Загружаем текст…", allow_import=False, loading=True)
             self._lyrics_client.load(query)
 
     def _lyrics_loaded(self, lyrics: TrackLyrics | None, message: str) -> None:
@@ -750,7 +770,7 @@ class ListenAndRatePage(QWidget):
             return
         self._queued_seek = self._seek_limit(position)
         if self._phase == "gate":
-            self.pause_button.setEnabled(False)
+            self._set_pause_enabled(False)
         self._dispatch_seek()
         self._sync_seek_control()
 
@@ -762,7 +782,7 @@ class ListenAndRatePage(QWidget):
             self._update_timeline(self._position_ms, self._duration_ms)
             self._sync_seek_control()
             if self._phase == "gate":
-                self.pause_button.setEnabled(not self._rating_invalid)
+                self._set_pause_enabled(not self._rating_invalid)
             return
         if self._call("seek", seek_ms=target):
             self._seek_target = target
@@ -784,7 +804,7 @@ class ListenAndRatePage(QWidget):
         self._update_timeline(self._position_ms, self._duration_ms)
         self._sync_seek_control()
         if self._phase == "gate":
-            self.pause_button.setEnabled(not self._rating_invalid)
+            self._set_pause_enabled(not self._rating_invalid)
 
     def _button(self, icon: str, description: str) -> HoverButton:
         button = HoverButton(parent=self)
@@ -848,6 +868,7 @@ class ListenAndRatePage(QWidget):
         if self._provider == "spotify":
             generation = self._generation
             self._phase = "loading"
+            self.load_progress.begin()
             try:
                 album_id = album_id or resolve_spotify_album_id(self.album_link.text())
                 if generation != self._generation:
@@ -858,6 +879,9 @@ class ListenAndRatePage(QWidget):
                     self._set_link_visible(True)
                     self._fail(str(error), retry=False)
                 return
+            finally:
+                if generation == self._generation:
+                    self.load_progress.hide()
             self.album_link.setText(f"https://open.spotify.com/album/{album_id}")
             self._set_link_visible(False)
             self._request_track()
@@ -876,13 +900,20 @@ class ListenAndRatePage(QWidget):
         self._phase = "loading"
         self.status.setText("Загружаем треклист Яндекс Музыки…")
         self._reply = reply
+        self.load_progress.begin()
+        reply.downloadProgress.connect(self._catalog_progress)
         reply.finished.connect(self._catalog_ready)
+
+    def _catalog_progress(self, received: int, total: int) -> None:
+        if self.sender() is self._reply and total > 0:
+            self.load_progress.report(min(100, received * 100 // total))
 
     def _catalog_ready(self) -> None:
         reply = self.sender()
         if reply is not self._reply:
             return
         self._reply = None
+        self.load_progress.hide()
         try:
             catalog = read_playback_album(reply, self._album_id)
             self._queue = match_album_tracks(self._album, catalog)
@@ -911,7 +942,7 @@ class ListenAndRatePage(QWidget):
         self._matched = False
         self._playing = False
         self.previous_button.setEnabled(bool(self._queue) and index > 0)
-        self.pause_button.setEnabled(False)
+        self._set_pause_enabled(False)
         self.next_button.setEnabled(bool(self._queue))
         self.retry_button.hide()
         self._set_ratings_visible(False)
@@ -934,7 +965,7 @@ class ListenAndRatePage(QWidget):
             self._track_change = now + grace, from_index, action
         self._play_requested = False
         self._update_timeline(0, self._queue[self._index].duration_ms)
-        self.pause_button.setEnabled(False)
+        self._set_pause_enabled(False)
         self.next_button.setEnabled(True)
         self._set_ratings_visible(False)
         self.retry_button.hide()
@@ -1122,7 +1153,10 @@ class ListenAndRatePage(QWidget):
             self._waiting_to_open = False
             self._client_opened = True
         self._track_change = None
+        was_playing = self._playing
         self._playing = snapshot.playing
+        if self._playing != was_playing:
+            self.playback_controls_changed.emit(self._playing, self.pause_button.isEnabled())
         if self._playing and self._foreground_locked:
             self._check_foreground_guard()
             self._release_foreground_guard()
@@ -1163,7 +1197,7 @@ class ListenAndRatePage(QWidget):
             elif snapshot.playing and now >= self._deadline:
                 self._fail("Не удалось дождаться окончания трека. Проверьте воспроизведение.")
             else:
-                self.pause_button.setEnabled(True)
+                self._set_pause_enabled(True)
                 self.status.setText("Дослушиваем трек…" if snapshot.playing else "Воспроизведение приостановлено")
             return
 
@@ -1176,14 +1210,14 @@ class ListenAndRatePage(QWidget):
         if self._phase == "gate":
             self._sync_seek_control()
             if snapshot.playing:
-                self.pause_button.setEnabled(False)
+                self._set_pause_enabled(False)
                 self._call("gate")
             elif self._seek_notice_until and now >= self._seek_notice_until:
                 self._seek_notice_until = 0.0
                 self._pause_for_ratings()
             return
 
-        self.pause_button.setEnabled(True)
+        self._set_pause_enabled(True)
         self._sync_seek_control()
         if duration <= 0 or (snapshot.duration_ms <= 0 and position <= 0):
             self.status.setText("Клиент пока не передаёт позицию воспроизведения.")
@@ -1191,7 +1225,7 @@ class ListenAndRatePage(QWidget):
         if duration > 0 and remaining <= SHOW_RATINGS_MS:
             self._set_ratings_visible(True)
             if remaining <= PAUSE_MS:
-                self.pause_button.setEnabled(False)
+                self._set_pause_enabled(False)
                 if self._queued_seek is not None:
                     return
                 if snapshot.playing:
@@ -1210,10 +1244,16 @@ class ListenAndRatePage(QWidget):
     def _pause_for_ratings(self) -> None:
         self._phase = "gate"
         self._set_ratings_visible(True)
-        self.pause_button.setEnabled(not self._rating_invalid
+        self._set_pause_enabled(not self._rating_invalid
                                      and self._queued_seek is None and self._seek_target is None)
         self.status.setText("Пауза для оценки · ▶ дослушать · → следующий трек")
         self._sync_seek_control()
+
+    def _set_pause_enabled(self, enabled: bool) -> None:
+        changed = enabled != self.pause_button.isEnabled()
+        self.pause_button.setEnabled(enabled)
+        if changed:
+            self.playback_controls_changed.emit(self._playing, enabled)
 
     def _toggle_play(self) -> None:
         if self._phase == "gate":
@@ -1227,7 +1267,7 @@ class ListenAndRatePage(QWidget):
     def _continue_tail(self) -> None:
         if (self._phase == "gate" and not self._rating_invalid
                 and self._queued_seek is None and self._seek_target is None):
-            self.pause_button.setEnabled(False)
+            self._set_pause_enabled(False)
             if not self._call("tail"):
                 self._pending_action = "tail"
 
@@ -1238,7 +1278,7 @@ class ListenAndRatePage(QWidget):
         if self._ratings_requested:
             self._layout_ratings()
         if self._phase == "gate":
-            self.pause_button.setEnabled(not invalid and self._pending_action != "tail"
+            self._set_pause_enabled(not invalid and self._pending_action != "tail"
                                          and self._queued_seek is None and self._seek_target is None)
 
     def _try_track_change(self, track, snapshot, now: float) -> None:
@@ -1296,10 +1336,12 @@ class ListenAndRatePage(QWidget):
         self.retry_button.setText("Обновить подключение" if self._client_opened or self._index > 0
                                   else f"Открыть «{self._app_name}»")
         self.retry_button.setVisible(retry)
-        self.pause_button.setEnabled(False)
+        self._set_pause_enabled(False)
         self.next_button.setEnabled(bool(self._queue))
 
     def stop(self) -> None:
+        self._fullscreen_after_restore = False
+        self.load_progress.hide()
         self._release_foreground_guard()
         self._cancel_autoplay()
         self._waiting_to_open = False

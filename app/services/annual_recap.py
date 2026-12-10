@@ -9,6 +9,7 @@ from pathlib import Path
 from random import Random
 
 from app.models import Album, AlbumRatings, RELEASE_SINGLE, release_type_label
+from app.services.rater_identity import merge_rater_columns
 
 logger = logging.getLogger(__name__)
 MAX_CLOUD_COVER_LENGTH = 131072
@@ -258,7 +259,8 @@ def _published_years(records: dict[int, list[dict]], today: date) -> dict[int, l
 
 
 def recap_records(directory: Path, albums: list[Album], resolve_cover,
-                  cloud_snapshots: dict[int, list[dict]] | None = None, *,
+                  cloud_snapshots: dict[int, list[dict]] | None = None,
+                  members: dict[str, str] | None = None, *,
                   today: date | None = None) -> dict[int, list[dict]]:
     cloud_snapshots = cloud_snapshots or {}
     snapshots = {year: data["albums"] for year, data in _read_snapshots(directory).items()}
@@ -293,7 +295,20 @@ def recap_records(directory: Path, albums: list[Album], resolve_cover,
             "participants": ratings.rater_names, "participant_ids": ratings.rater_ids, "ratings": ratings.values,
             "tracks": [track.title for track in album.tracks], "release_type": album.release_type,
         })
-    return _published_years(result, today or date.today())
+    published = _published_years(result, today or date.today())
+    if not members:
+        return published
+    for year, records in published.items():
+        merged_records = []
+        for record in records:
+            ratings = merge_rater_columns(AlbumRatings(
+                record["participants"], record["ratings"],
+                rater_ids=record.get("participant_ids", []),
+            ), members)
+            merged_records.append({**record, "participants": ratings.rater_names,
+                                   "participant_ids": ratings.rater_ids, "ratings": ratings.values})
+        published[year] = merged_records
+    return published
 
 
 def recap_for_year(directory: Path, records: dict[int, list[dict]], year: int, *,

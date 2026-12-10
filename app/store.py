@@ -55,6 +55,9 @@ from app.models import (
     release_type_label,
 )
 
+from app.services.rater_identity import merge_rater_columns
+
+
 def _data_directory() -> Path:
     override = os.environ.get("MUSICRATING_DATA_DIR")
     if override:
@@ -176,6 +179,7 @@ class MusicStore:
         for table, column, definition in (
             ("albums", "cloud_id", "TEXT NOT NULL DEFAULT ''"),
             ("albums", "release_type", "TEXT NOT NULL DEFAULT ''"),
+            ("albums", "excluded_tracks", "TEXT NOT NULL DEFAULT '[]'"),
             ("album_raters", "cloud_user_id", "TEXT"),
         ):
             if column not in {row[1] for row in self._conn.execute(f"PRAGMA table_info({table})")}:
@@ -270,20 +274,21 @@ class MusicStore:
         for album in self.albums:
             if album.ratings is None:
                 continue
-            for index, old_name in enumerate(album.ratings.rater_names):
-                new_name = members.get(album.ratings.rater_id(index))
-                if new_name and new_name != old_name:
-                    changes.append((album, index, new_name))
+            merged = merge_rater_columns(album.ratings, members)
+            if (merged.rater_names != album.ratings.rater_names or merged.values != album.ratings.values
+                    or any(merged.rater_id(i) != album.ratings.rater_id(i)
+                           for i in range(len(merged.rater_names)))):
+                changes.append((album, album.ratings, album.rating))
+                album.ratings = merged
+                album.rating = merged.album_average()
         if not changes:
             return set()
         try:
-            with self._conn:
-                self._conn.executemany("UPDATE album_raters SET name = ? WHERE album_id = ? AND position = ?",
-                                       [(name, album.id, index) for album, index, name in changes])
+            self._save({})
         except sqlite3.Error:
+            for album, ratings, score in changes:
+                album.ratings, album.rating = ratings, score
             return set()
-        for album, index, name in changes:
-            album.ratings.rater_names[index] = name
         return {album.id for album, _, _ in changes}
 
     def user_stats(self, user_id: str, display_name: str) -> UserStats:
@@ -734,7 +739,8 @@ class MusicStore:
 
     def rate_album(self, album: Album, rater_names: list[str],
                    values: list[list[float | None]], *, rater_ids: list[str | None] | None = None,
-                   preserve_other_raters: bool = False, track_removals: bool = False) -> AlbumRatings:
+                   preserve_other_raters: bool = False, track_removals: bool = False,
+                   excluded_tracks: set[int] | None = None) -> AlbumRatings:
         """Сохранить оценки альбома из мастера оценивания.
 
         rater_names — участники по столбцам; values — матрица
@@ -762,7 +768,12 @@ class MusicStore:
                 ratings.rater_ids.append(rater_id)
                 for row, old_row in zip(ratings.values, previous.values):
                     row.append(old_row[i])
-        old_rating = album.ratings, album.rating, album.rated_at
+        selected_exclusions = album.excluded_tracks if excluded_tracks is None else excluded_tracks
+        excluded = {index for index in selected_exclusions if type(index) is int and 0 <= index < len(values)}
+        for index in excluded:
+            ratings.values[index] = [None] * len(ratings.rater_names)
+        old_rating = album.ratings, album.rating, album.rated_at, album.excluded_tracks
+        album.excluded_tracks = excluded
         state = self._rating_removal_state(album, ratings) if track_removals else None
         album.rating = ratings.album_average()
         album.ratings = ratings if album.rating is not None or not track_removals else None
@@ -770,7 +781,7 @@ class MusicStore:
         try:
             self._save(state)
         except sqlite3.Error:
-            album.ratings, album.rating, album.rated_at = old_rating
+            album.ratings, album.rating, album.rated_at, album.excluded_tracks = old_rating
             raise
         return ratings
 
@@ -839,6 +850,7 @@ class MusicStore:
             if imported is not None:
                 album.cover_path = imported
         if tracks_changed:
+            album.excluded_tracks.clear()
             album.ratings = None
             album.rating = None
             album.rated_at = None
@@ -898,10 +910,10 @@ class MusicStore:
         self.albums = []
         for row in main_cur.execute(
             "SELECT id, title, year, genre, region, cover_path, rating, "
-            "rated_at, created_at, source_id, cloud_id, release_type FROM albums ORDER BY position"
+            "rated_at, created_at, source_id, cloud_id, release_type, excluded_tracks FROM albums ORDER BY position"
         ):
             (album_id, title, year, genre, region, cover_path,
-             rating, rated_at, created_at, source_id, cloud_id, release_type) = row
+             rating, rated_at, created_at, source_id, cloud_id, release_type, excluded_tracks) = row
             artist_names = [
                 r[0] for r in album_cur.execute(
                     "SELECT name FROM album_artists "
@@ -969,6 +981,7 @@ class MusicStore:
                 ratings=ratings,
                 cloud_id=cloud_id,
                 release_type=release_type_label(release_type),
+                excluded_tracks=set(json.loads(excluded_tracks)),
             ))
 
     def _save(self, cloud_state: dict[str, str] | None = None) -> None:
@@ -998,12 +1011,12 @@ class MusicStore:
                 cur.execute(
                     "INSERT INTO albums (position, id, title, year, genre, "
                     "region, cover_path, rating, rated_at, created_at, "
-                    "source_id, cloud_id, release_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "source_id, cloud_id, release_type, excluded_tracks) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         position, album.id, album.title, album.year,
                         album.genre, album.region, album.cover_path,
                         album.rating, album.rated_at, album.created_at,
-                        album.source_id, album.cloud_id, album.release_type,
+                        album.source_id, album.cloud_id, album.release_type, json.dumps(sorted(album.excluded_tracks)),
                     ),
                 )
                 for a_pos, name in enumerate(album.artist_names):

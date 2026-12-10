@@ -239,7 +239,6 @@ class ProfileOverlay(QWidget):
         self.btn_logout.clicked.connect(self.logout_requested.emit)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
-        buttons.addWidget(self._recap_button(tab))
         buttons.addWidget(self.btn_logout)
         buttons.addStretch(1)
         layout.addLayout(buttons)
