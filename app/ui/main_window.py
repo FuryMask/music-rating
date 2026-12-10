@@ -24,6 +24,7 @@ from app.services.updates import Updates
 from app.services.yandex_music import YandexMusicAlbum
 from app.services.ytmusic import YTMusicAlbum
 from app.store import DATA_DIR, STORE
+from app.ui.dialogs.album_import_progress import AlbumImportProgress
 from app.ui.dialogs.cloud_upload_dialog import CloudUploadDialog
 from app.ui.dialogs.create_choice_dialog import CreateChoiceOverlay
 from app.ui.dialogs.delete_confirm_dialog import DeleteConfirmOverlay
@@ -54,6 +55,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Music Rating")
         self.setMinimumSize(900, 600)  # чтобы узкое окно не ломало компоновку
 
+        self._album_import_progress = AlbumImportProgress(self)
         self._overlay: CreateAlbumOverlay | None = None
         self._choice_overlay: CreateChoiceOverlay | None = None
         self._delete_overlay: DeleteConfirmOverlay | None = None
@@ -195,7 +197,7 @@ class MainWindow(QMainWindow):
 
     def _recap_records(self) -> dict[int, list[dict]]:
         return recap_records(self._recap_directory, STORE.albums, STORE.resolve,
-                             self._cloud_upload.annual_recaps())
+                             self._cloud_upload.annual_recaps(), self._cloud_upload.rating_members())
 
     def _refresh_recap_year(self) -> None:
         years = tuple(sorted(self._recap_records(), reverse=True))
@@ -389,9 +391,11 @@ class MainWindow(QMainWindow):
     def _on_cloud_session_changed(self, session: CloudSession | None) -> None:
         members = self._cloud_upload.rating_members()
         avatars = self._cloud_upload.avatars()
+        changed_albums = STORE.update_rater_names(members)
+        if changed_albums:
+            self.home_page.refresh()
         if self._rate_overlay is not None:
             self._rate_overlay.set_cloud_members(members, avatars)
-        changed_albums = STORE.update_rater_names(members)
         if self.album_page.album is not None and self.album_page.album.id in changed_albums:
             self.album_page.set_album(self.album_page.album)
         if self._profile_overlay is None or not self._profile_overlay.isVisible():
@@ -565,7 +569,9 @@ class MainWindow(QMainWindow):
         self.search_panel.hide()
         if self._choice_overlay is None:
             catalog = MusicCatalog(self._cloud_upload.catalog_session, self)
-            self._choice_overlay = CreateChoiceOverlay(self, catalog=catalog)
+            self._choice_overlay = CreateChoiceOverlay(
+                self, catalog=catalog, import_progress=self._album_import_progress,
+            )
             self._choice_overlay.cloud_sign_in_requested.connect(self._cloud_upload.open_sign_in)
             self._choice_overlay.manual_requested.connect(
                 self.open_create_album
@@ -576,7 +582,7 @@ class MainWindow(QMainWindow):
     def open_create_album(self) -> None:
         self.search_panel.hide()
         if self._overlay is None:
-            self._overlay = CreateAlbumOverlay(self)
+            self._overlay = CreateAlbumOverlay(self, import_progress=self._album_import_progress)
             self._overlay.album_created.connect(self._on_album_created)
         self._overlay.reset()
         self._overlay.setGeometry(self.rect())
@@ -634,7 +640,7 @@ class MainWindow(QMainWindow):
             return
         self.search_panel.hide()
         if self._overlay is None:
-            self._overlay = CreateAlbumOverlay(self)
+            self._overlay = CreateAlbumOverlay(self, import_progress=self._album_import_progress)
             self._overlay.album_created.connect(self._on_album_created)
             self._overlay.album_updated.connect(self._on_album_updated)
         self._overlay.open_for_edit(album)
@@ -658,6 +664,8 @@ class MainWindow(QMainWindow):
         if self._rate_overlay is None:
             self._rate_overlay = RateAlbumOverlay(self)
             self._rate_overlay.album_rated.connect(self._on_album_rated)
+        if self._rate_overlay.resume_listening():
+            return
         self._rate_overlay.set_cloud_members(self._cloud_upload.rating_members(), self._cloud_upload.avatars())
         self._rate_overlay.open_for(album)
         self._cloud_upload.poll()
@@ -750,8 +758,10 @@ class MainWindow(QMainWindow):
             self._choice_overlay.setGeometry(self.rect())
         if self._delete_overlay is not None and self._delete_overlay.isVisible():
             self._delete_overlay.setGeometry(self.rect())
-        if self._rate_overlay is not None and self._rate_overlay.isVisible():
-            self._rate_overlay.setGeometry(self.rect())
+        if self._rate_overlay is not None:
+            self._rate_overlay.reposition_mini_player()
+            if self._rate_overlay.isVisible():
+                self._rate_overlay.setGeometry(self.rect())
         if self._after_create_overlay is not None \
                 and self._after_create_overlay.isVisible():
             self._after_create_overlay.setGeometry(self.rect())
@@ -760,6 +770,11 @@ class MainWindow(QMainWindow):
             self._profile_overlay.setGeometry(self.rect())
         if self.search_panel.isVisible():
             self._reposition_search_panel()
+
+    def closeEvent(self, event) -> None:
+        if self._rate_overlay is not None:
+            self._rate_overlay._close_player()
+        super().closeEvent(event)
 
     # --- Анимация открытия (Task 31) ---------------------------------------
     def showEvent(self, event) -> None:

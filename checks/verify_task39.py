@@ -55,7 +55,7 @@ if DATA.exists():
     shutil.rmtree(DATA)
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt
-from PySide6.QtGui import QEnterEvent, QFont, QPainterPath, QWheelEvent
+from PySide6.QtGui import QEnterEvent, QFont, QMouseEvent, QPainterPath, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -827,6 +827,65 @@ player._observe(media(111_000))
 check("плеер показывает прошедшее и полное время",
       player.elapsed_time.text() == "1:51" and player.total_time.text() == "2:00"
       and player.progress.value() == 111_000)
+generation = player._generation
+player.minimize_button.click()
+mini = wizard._mini_player
+transition = wizard._mini_transition
+check("сворачивание сначала анимирует переход к обложке",
+      transition.isVisible() and not mini.isVisible())
+check("сворачивание завершается показом мини-плеера", wait_until(mini.isVisible))
+check("мини-плеер оставляет медиасессию и шкалу трека активными",
+      mini.isVisible() and not wizard.isVisible() and player._generation == generation
+      and player._poll.isActive() and player.progress.value() == 111_000)
+position = QPointF(mini.rect().center())
+mini.enterEvent(QEnterEvent(position, position, QPointF(mini.mapToGlobal(mini.rect().center()))))
+check("над мини-плеером видны обе кнопки", mini.restore_button.isVisible() and mini.pause_button.isVisible())
+mini.pause_button.click()
+check("кнопка мини-плеера посылает паузу в текущую сессию", calls[-1] == "pause")
+player._observe(media(111_000, playing=False))
+mini.pause_button.click()
+check("мини-плеер показывает и посылает возобновление",
+      calls[-1] == "play" and mini.pause_button.accessibleName() == "Продолжить воспроизведение")
+player._observe(media(111_000))
+
+with patch.dict(os.environ, {"MUSICRATING_REDUCED_MOTION": "1"}):
+    for corner, point in (
+        (Qt.Corner.TopLeftCorner, QPoint(10, 10)),
+        (Qt.Corner.TopRightCorner, QPoint(win.width() - 10, 10)),
+        (Qt.Corner.BottomLeftCorner, QPoint(10, win.height() - 10)),
+        (Qt.Corner.BottomRightCorner, QPoint(win.width() - 10, win.height() - 10)),
+    ):
+        for kind, screen_point, button, buttons in (
+            (QEvent.Type.MouseButtonPress, mini.mapToGlobal(mini.rect().center()),
+             Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton),
+            (QEvent.Type.MouseMove, win.mapToGlobal(point),
+             Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton),
+            (QEvent.Type.MouseButtonRelease, win.mapToGlobal(point),
+             Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton),
+        ):
+            event = QMouseEvent(kind, QPointF(mini.mapFromGlobal(screen_point)), QPointF(screen_point),
+                                button, buttons, Qt.KeyboardModifier.NoModifier)
+            QApplication.sendEvent(mini, event)
+        check(f"мини-плеер закрепился в углу {corner.name}",
+              mini._corner == corner and mini.pos() == mini._corner_position())
+mini.restore_button.click()
+check("разворачивание запускает обратную анимацию", transition.isVisible())
+check("обратная анимация завершается", wait_until(lambda: not transition.isVisible()))
+check("разворачивание возвращает тот же трек и позицию",
+      player.isVisible() and not mini.isVisible() and player._generation == generation
+      and player.progress.value() == 111_000)
+player._toggle_fullscreen()
+check("плеер вошёл в полноэкранный режим перед сворачиванием", win.isFullScreen())
+player.minimize_button.click()
+check("мини-плеер показался после перехода из полноэкранного режима", wait_until(mini.isVisible))
+check("мини-плеер оставляет главное окно в прежнем оконном режиме",
+      not win.isFullScreen() and mini.isVisible())
+mini.restore_button.click()
+check("быстрое разворачивание возвращает полноэкранный режим",
+      wait_until(lambda: win.isFullScreen() and not transition.isVisible())
+      and player.isVisible() and player._generation == generation)
+player.restore_windowed()
+check("возврат в оконный режим завершился", wait_until(lambda: not player._restoring_window))
 player._observe(media(111_000, can_seek=False))
 check("перемотка отключена без поддержки медиасессии", not player.progress.isEnabled())
 player._observe(media(111_000))
@@ -851,6 +910,13 @@ check("за 7 секунд появились оценки", player.rating_area.
 wizard._player_cells[0].setText("8.5")
 check("оценка из плеера попала в таблицу",
       wizard._values[0][0] == 8.5 and wizard._cells[0][0].text() == "8.5")
+wizard._player_cells[0].setText("-")
+check("пропуск из плеера исключает трек и синхронизируется с таблицей",
+      0 in wizard._excluded_tracks and not any(value is not None for value in wizard._values[0])
+      and all(cell.text() == "-" for cell in wizard._cells[0] + wizard._player_cells))
+wizard._player_cells[0].setText("8.5")
+check("оценка опять доступна после снятия пропуска",
+      0 not in wizard._excluded_tracks and wizard._values[0][0] == 8.5)
 previous_window_state = win.windowState()
 playback_generation = player._generation
 win.showMinimized()

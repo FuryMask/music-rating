@@ -26,6 +26,7 @@ _ICONS = {
     "pause": "M9 5v14m6-14v14",
     "arrow-right": "M5 12h14m0 0-6-6m6 6-6 6",
     "chevron-down": "M6 9l6 6 6-6",
+    "chevron-up": "M6 15l6-6 6 6",
     "fullscreen": "M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5",
     "windowed": "M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5",
     "search": "M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zm5 11.5 4.5 4.5",

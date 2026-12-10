@@ -1196,6 +1196,29 @@ QAbstractScrollArea::corner {{ background: transparent; }}
     height: 5px;
 }}
 
+#albumImportOverlay {{ background-color: rgba(0, 0, 0, 85); }}
+
+#miniPlayer {{
+    background-color: {BG_CARD};
+    border: 1px solid {BORDER};
+    border-radius: 16px;
+}}
+
+QProgressBar#taskProgress {{
+    background-color: {BG_INPUT};
+    color: {TEXT};
+    border: 1px solid {BORDER};
+    border-radius: 5px;
+    text-align: center;
+    font-size: 11px;
+    font-weight: 600;
+}}
+
+QProgressBar#taskProgress::chunk {{
+    background-color: {SELECTION_BG};
+    border-radius: 4px;
+}}
+
 /* ---------- Подсказки и меню ---------- */
 QToolTip {{
     background-color: {BG_CARD};

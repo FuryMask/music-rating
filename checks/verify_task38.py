@@ -45,6 +45,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -519,7 +520,26 @@ choice.input_link.setText(
     "https://music.yandex.ru/album/130644?utm_source=desktop"
 )
 check("«Загрузить» активна", choice.btn_load.isEnabled())
-choice._try_load()
+import_progress = win._album_import_progress
+fetch_album = ym.load_album_from_link
+download_image = ym.YandexMusicAlbum.download_image
+progress_states = []
+
+def track_metadata(link):
+    progress_states.append(("metadata", import_progress.isVisible(), import_progress.progress.maximum()))
+    return fetch_album(link)
+
+def track_image(album, url):
+    progress_states.append(("image", import_progress.isVisible(), import_progress.progress.value()))
+    return download_image(album, url)
+
+with patch.object(ym, "load_album_from_link", track_metadata), patch.object(ym.YandexMusicAlbum, "download_image", track_image):
+    choice._try_load()
+check("метаданные загружаются во всплывающем окне ожидания",
+      progress_states[0] == ("metadata", True, 0) and choice._import_progress is import_progress)
+check("в том же окне показываются проценты обложек",
+      [state for state in progress_states if state[0] == "image"] == [("image", True, 0), ("image", True, 50)])
+check("всплывающее окно закрылось после импорта", not import_progress.isVisible())
 QTest.qWait(300)
 check("диалог закрылся после загрузки", not choice.isVisible())
 wizard = win._overlay

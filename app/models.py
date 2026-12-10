@@ -299,6 +299,7 @@ class Album:
                                  # (мастер оценивания; rating — средняя)
     cloud_id: str = ""
     release_type: str = ""
+    excluded_tracks: set[int] = field(default_factory=set)
 
     @property
     def artists_text(self) -> str:

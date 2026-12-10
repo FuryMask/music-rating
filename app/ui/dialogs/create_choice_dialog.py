@@ -43,7 +43,9 @@ from app.services.ytmusic import YTMusicAlbum, YTMusicError
 from app.store import STORE
 from app.ui.widgets.hoverable import HoverButton
 from app.ui.widgets.scroll_bar import install_slim_scrollbars
+from app.ui.widgets.task_progress import TaskProgressBar
 from app.ui.widgets.toast import KIND_ERROR, notify
+from app.ui.dialogs.album_import_progress import AlbumImportProgress
 from app.ui.dialogs.exit_confirm_dialog import _make_blurred
 
 CARD_SIZE = (460, 380)
@@ -96,9 +98,11 @@ class CreateChoiceOverlay(QWidget):
     album_loaded = Signal(object)     # данные альбома — загрузка удалась
     cloud_sign_in_requested = Signal()
 
-    def __init__(self, parent: QWidget, *, catalog: MusicCatalog | None = None) -> None:
+    def __init__(self, parent: QWidget, *, catalog: MusicCatalog | None = None,
+                 import_progress: AlbumImportProgress | None = None) -> None:
         super().__init__(parent)
         self._catalog = catalog
+        self._import_progress = import_progress or AlbumImportProgress(self)
         self.setObjectName("choiceOverlay")
         self._bg: QPixmap | None = None
         self._loading = False
@@ -123,6 +127,8 @@ class CreateChoiceOverlay(QWidget):
         self.pages.addWidget(self._make_choice_page())
         self.pages.addWidget(self._make_link_page())
         self.pages.addWidget(self._make_search_page())
+        self.progress = TaskProgressBar(self.card)
+        card_v.addWidget(self.progress)
 
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self).activated.connect(
             self.handle_escape
@@ -475,9 +481,13 @@ class CreateChoiceOverlay(QWidget):
 
     def _set_loading(self, loading: bool, message: str = "") -> None:
         self._loading = loading
+        if loading and message:
+            self.progress.begin()
+        else:
+            self.progress.hide()
         status = self.lbl_search_status if self.pages.currentIndex() == SEARCH_PAGE else self.lbl_status
         status.setText(message)
-        status.setVisible(loading)
+        status.setVisible(loading and bool(message))
         for widget in (self.btn_back, self.input_link, self.btn_search_back, self.input_search_query, self.search_results):
             widget.setEnabled(not loading)
         self._sync_load_state()
@@ -506,48 +516,48 @@ class CreateChoiceOverlay(QWidget):
             "genius": "Загрузка альбома с Genius…",
             "yandex": "Загрузка альбома с Яндекс Музыки…",
         }
-        self._set_loading(True, status_texts.get(provider, "Загрузка альбома с Deezer…"))
-
-        data: DeezerAlbum | SpotifyAlbum | YTMusicAlbum | GeniusAlbum | YandexMusicAlbum | None = None
-        error_text = ""
+        self._set_loading(True)
+        self._import_progress.open(status_texts.get(provider, "Загрузка альбома с Deezer…"))
         try:
-            if provider == "spotify":
-                data = self._spotify_request(spotify.load_album_from_link, link, spotify_catalog, local_spotify)
-            elif provider == "deezer":
-                data = deezer.load_album_from_link(link)
-            elif provider == "ytmusic":
-                data = ytmusic.load_album_from_link(link)
-            elif provider == "genius":
-                data = genius.load_album_from_link(link, catalog=catalog) if catalog else genius.load_album_from_link(link)
-            elif provider == "yandex":
-                data = yandex_music.load_album_from_link(link)
-            else:
-                error_text = NOT_LINK_MSG
-        except (
-            DeezerError, SpotifyError, YTMusicError, GeniusError,
-            YandexMusicError, CatalogError,
-        ) as exc:
-            error_text = str(exc)
+            data: DeezerAlbum | SpotifyAlbum | YTMusicAlbum | GeniusAlbum | YandexMusicAlbum | None = None
+            error_text = ""
+            try:
+                if provider == "spotify":
+                    data = self._spotify_request(spotify.load_album_from_link, link, spotify_catalog, local_spotify)
+                elif provider == "deezer":
+                    data = deezer.load_album_from_link(link)
+                elif provider == "ytmusic":
+                    data = ytmusic.load_album_from_link(link)
+                elif provider == "genius":
+                    data = genius.load_album_from_link(link, catalog=catalog) if catalog else genius.load_album_from_link(link)
+                elif provider == "yandex":
+                    data = yandex_music.load_album_from_link(link)
+                else:
+                    error_text = NOT_LINK_MSG
+            except (
+                DeezerError, SpotifyError, YTMusicError, GeniusError,
+                YandexMusicError, CatalogError,
+            ) as exc:
+                error_text = str(exc)
 
-        # Загрузка могла случиться, пока окно уже закрыли (Esc/кнопки
-        # заблокированы, но перестраховка не помешает)
-        self._set_loading(False)
-
-        if not self.isVisible():
-            return
-        if data is None:
-            self._show_error(error_text or "Не удалось загрузить альбом.")
-            return
-        # Защита от дублей: альбом, созданный по этой ссылке, уже есть
-        # (ссылка запоминается за альбомом по id источника)
-        if STORE.find_album_by_source(data.album_id) is not None:
-            self._dup_link = link
-            self._show_dup("Кажется, этот альбом уже создан.")
-            self._sync_load_state()
-            return
-        self.input_link.clear()
-        self.close_overlay()
-        self.album_loaded.emit(data)
+            if not self.isVisible():
+                return
+            if data is None:
+                self._show_error(error_text or "Не удалось загрузить альбом.")
+                return
+            # Защита от дублей: альбом, созданный по этой ссылке, уже есть
+            # (ссылка запоминается за альбомом по id источника)
+            if STORE.find_album_by_source(data.album_id) is not None:
+                self._dup_link = link
+                self._show_dup("Кажется, этот альбом уже создан.")
+                self._sync_load_state()
+                return
+            self.input_link.clear()
+            self.close_overlay()
+            self.album_loaded.emit(data)
+        finally:
+            self._set_loading(False)
+            self._import_progress.hide()
 
     # ==================================================================
     # Открытие / закрытие (блюр-фон + подъём карточки, как в треке)

@@ -3,6 +3,8 @@
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QSize, Signal
 from PySide6.QtWidgets import QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
+from app.ui.widgets.task_progress import TaskProgressBar
+
 from app.ui.widgets.glass import line_icon, paint_glass
 from app.ui.widgets.hoverable import HoverButton
 from app.ui.widgets.motion import reduced_motion
@@ -69,6 +71,8 @@ class Sidebar(QFrame):
         self.btn_update.setObjectName("updateButton")
         self.btn_update.clicked.connect(self.update_clicked.emit)
         layout.addWidget(self.btn_update)
+        self.update_progress = TaskProgressBar(self)
+        layout.addWidget(self.update_progress)
         self._update_opacity = QGraphicsOpacityEffect(self.btn_update)
         self.btn_update.setGraphicsEffect(self._update_opacity)
         self._update_pulse = QPropertyAnimation(self._update_opacity, b"opacity", self)
@@ -123,7 +127,11 @@ class Sidebar(QFrame):
     def set_update_state(self, version: str = "", progress: int | None = None) -> None:
         available = bool(version) and progress is None
         self.btn_update.setEnabled(available)
-        self.btn_update.setText("Обновить" if progress is None else f"Загрузка… {progress}%")
+        self.btn_update.setText("Обновить" if progress is None else "Загрузка…")
+        if progress is None:
+            self.update_progress.hide()
+        else:
+            self.update_progress.report(progress)
         self.btn_update.setToolTip(f"Доступна версия {version}" if version else "Нет доступных обновлений")
         self._update_pulse.stop()
         self._update_opacity.setOpacity(1.0)

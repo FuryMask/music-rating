@@ -25,6 +25,7 @@ from app.ui.dialogs.exit_confirm_dialog import _make_blurred
 from app.ui.widgets.glass import line_icon
 from app.ui.widgets.hoverable import HoverButton
 from app.ui.widgets.motion import fade_in
+from app.ui.widgets.task_progress import TaskProgressBar
 
 _SESSION_KEY = "CloudSession/current"
 _SESSION_MIGRATED_KEY = "CloudSession/migrated"
@@ -32,6 +33,7 @@ _SESSION_MIGRATED_KEY = "CloudSession/migrated"
 
 class CloudUploadDialog(QDialog):
     _finished = Signal(object, object)
+    _progress_changed = Signal(int)
     _poll_finished = Signal(object, object)
     _session_refreshed = Signal(object)
     library_downloaded = Signal(int)
@@ -65,6 +67,7 @@ class CloudUploadDialog(QDialog):
         self._compare_after_sign_in = False
         self._differences = []
         self._finished.connect(self._on_finished, Qt.ConnectionType.QueuedConnection)
+        self._progress_changed.connect(self._show_progress, Qt.ConnectionType.QueuedConnection)
         self._poll_finished.connect(self._on_polled, Qt.ConnectionType.QueuedConnection)
         self._session_refreshed.connect(self._save_session, Qt.ConnectionType.QueuedConnection)
         self._poll_timer = QTimer(self, interval=20000)
@@ -98,6 +101,8 @@ class CloudUploadDialog(QDialog):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.hide()
         layout.addWidget(self.status)
+        self.progress = TaskProgressBar(self.card)
+        layout.addWidget(self.progress)
         parent.installEventFilter(self)
         self._restore_session()
 
@@ -339,9 +344,27 @@ class CloudUploadDialog(QDialog):
             self.email_code.clear()
             super().reject()
 
+    def _show_progress(self, percent: int) -> None:
+        if self._continuation is not None:
+            self.progress.report(percent)
+
+    def _progress_reporter(self):
+        previous = -1
+
+        def report(done: int, total: int) -> None:
+            nonlocal previous
+            # Последний шаг выполняется в GUI-потоке при записи SQLite.
+            percent = done * 100 // (total + 1)
+            if percent != previous:
+                previous = percent
+                self._progress_changed.emit(percent)
+
+        return report
+
     def _run(self, status: str, operation, continuation, *, on_error=None) -> None:
         self._continuation = continuation
         self._failure_callback = on_error
+        self.progress.begin()
         self.pages.setEnabled(False)
         self._set_status(status)
         finished = self._finished.emit
@@ -364,6 +387,7 @@ class CloudUploadDialog(QDialog):
     def _on_finished(self, result, error) -> None:
         continuation, self._continuation = self._continuation, None
         failure_callback, self._failure_callback = self._failure_callback, None
+        self.progress.hide()
         self.pages.setEnabled(True)
         if error is not None:
             if error.expired:
@@ -397,7 +421,7 @@ class CloudUploadDialog(QDialog):
             status = self._cloud.shared_status(session, download=True)
             pending, acknowledged, album_ids, sent_hashes = upload_plan(STORE, status, previous, removals=removals)
             if upload:
-                self._cloud.shared_upload(session, pending)
+                self._cloud.shared_upload(session, pending, progress=self._progress_reporter())
                 acknowledged.update(sent_hashes)
             return pending, acknowledged, status, album_ids
 
@@ -762,7 +786,8 @@ class CloudUploadDialog(QDialog):
         def prepare():
             session = self._active_session()
             status = self._cloud.shared_status(session, download=True)
-            plan = download_plan(self._cloud, session, STORE, status, previous, removals=removals)
+            plan = download_plan(self._cloud, session, STORE, status, previous,
+                                 removals=removals, progress=self._progress_reporter())
             return (member_names(status), member_avatars(status)), plan
 
         self._run("Скачиваем библиотеку и изображения…", prepare, self._downloaded,

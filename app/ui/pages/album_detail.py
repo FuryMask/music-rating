@@ -363,7 +363,7 @@ class AlbumDetailPage(QWidget):
             self.lbl_rating.setStyleSheet(f"color: {rating_color(album.rating)};")
         self.lbl_rating.setVisible(rated)
         self.lbl_not_rated.setVisible(not rated)
-        self.btn_rate.setText("Редактировать оценку" if rated else "Оценить")
+        self.btn_rate.setText("Редактировать оценку" if rated or album.excluded_tracks else "Оценить")
         self.btn_rate.setToolTip(self.btn_rate.text())
 
     # --- Треклист / сетка оценок ------------------------------------------

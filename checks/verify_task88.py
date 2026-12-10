@@ -97,6 +97,9 @@ QTest.qWait(300)
 for tab in (1, 3):
     profile.tab_buttons[tab].click()
     buttons = profile.tab_content.currentWidget().findChildren(HoverButton)
+    if tab == 1:
+        assert all(item.text() != "Итоги года" for item in buttons)
+        continue
     button = next(item for item in buttons if item.text() == "Итоги года")
     button.click()
     menu = profile._recap_menu
@@ -107,10 +110,7 @@ for tab in (1, 3):
     assert all(image.pixelColor(x, y).alpha() == 0
                for x in (0, image.width() - 1) for y in (0, image.height() - 1))
     assert image.pixelColor(image.width() // 2, image.height() // 2).alpha() == 255
-    if tab == 1:
-        menu.close()
-    else:
-        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(years["2025"]).center())
+    QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(years["2025"]).center())
 assert screen.isVisible() and screen.part_indicator.text() == "1/2" and screen.recap.year == 2025
 assert screen._comparison(1, 0) == ""
 assert screen.recap.personal is not None

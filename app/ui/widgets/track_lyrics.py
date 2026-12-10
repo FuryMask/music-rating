@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 
 from app.services.lyrics import TrackLyrics, parse_lrc
 from app.ui.widgets.hoverable import HoverButton
+from app.ui.widgets.task_progress import TaskProgressBar
 from app.ui.widgets.motion import EASE_OUT, SmoothScrollArea, reduced_motion
 
 LINE_CHANGE_MS = 240
@@ -80,6 +81,8 @@ class TrackLyricsPanel(QFrame):
         status_layout.addStretch()
         self.status = self._label("trackLyricsStatus", self._status_page)
         status_layout.addWidget(self.status)
+        self.progress = TaskProgressBar(self._status_page)
+        status_layout.addWidget(self.progress)
         self.import_button = HoverButton("Загрузить текст из файла…", self._status_page)
         self.import_button.setObjectName("ghostButton")
         self.import_button.clicked.connect(self.import_requested)
@@ -132,7 +135,11 @@ class TrackLyricsPanel(QFrame):
         label.setWordWrap(True)
         return label
 
-    def show_status(self, text: str, *, allow_import: bool = True) -> None:
+    def show_status(self, text: str, *, allow_import: bool = True, loading: bool = False) -> None:
+        if loading:
+            self.progress.begin()
+        else:
+            self.progress.hide()
         self._finish_line_transition()
         self._lines = []
         self._timestamps = []
@@ -142,6 +149,7 @@ class TrackLyricsPanel(QFrame):
         self._pages.setCurrentWidget(self._status_page)
 
     def set_lyrics(self, lyrics: TrackLyrics, position_ms: int) -> None:
+        self.progress.hide()
         self._finish_line_transition()
         self._lines = parse_lrc(lyrics.timed)
         self._timestamps = [time for time, _ in self._lines]

@@ -14,6 +14,7 @@ from uuid import UUID
 
 from app.models import Album, AlbumRatings, Artist, ArtistDraft, TrackDraft
 from app.services.cloud_library import CloudError, LibraryItem, profile_avatar_data, snapshot_library
+from app.services.rater_identity import merge_rater_columns, resolve_rater
 from app.store import COVERS_DIR
 
 BASELINE = "shared-baseline"
@@ -64,13 +65,15 @@ def member_avatars(status: dict) -> dict[str, str]:
 
 
 def _participant_key(name: str, user_id: str | None, members: dict[str, str]) -> str:
-    if user_id:
-        return user_id
+    if canonical := resolve_rater(name, user_id, members):
+        return canonical
     matches = [member for member, display_name in members.items() if _normalized(display_name) == _normalized(name)]
     return matches[0] if len(matches) == 1 else f"local-{_digest(_normalized(name))}"
 
 
 def _columns(album_id: str, title: str, names, ids, grid, track_keys, members, updated_at="") -> list[LibraryItem]:
+    merged = merge_rater_columns(AlbumRatings(list(names), list(grid), rater_ids=list(ids)), members)
+    names, ids, grid = merged.rater_names, merged.rater_ids, merged.values
     columns = {}
     for index, name in enumerate(names):
         user_id = ids[index] if index < len(ids) else None
@@ -293,7 +296,8 @@ def comparison_items(store, status: dict, members: dict[str, str], previous: dic
     return sorted(differences, key=lambda item: (item.label.casefold(), item.key))
 
 
-def download_plan(cloud, session, store, status: dict, previous: dict[str, str], *, removals: dict | None = None):
+def download_plan(cloud, session, store, status: dict, previous: dict[str, str], *,
+                  removals: dict | None = None, progress=None):
     members = member_names(status)
     shared, remote, album_ids, local = _library_records(store, status, members, removals)
     accepted = {}
@@ -319,7 +323,10 @@ def download_plan(cloud, session, store, status: dict, previous: dict[str, str],
         if item.kind == "rating":
             ratings_by_album[item.payload["album_id"]][item.payload["rater_key"]] = item
 
-    for item, personal in accepted.values():
+    total = len(accepted)
+    if progress is not None and total:
+        progress(0, total)
+    for done, (item, personal) in enumerate(accepted.values(), 1):
         data = item.payload
         if item.kind == "artist":
             artists[item.item_id] = Artist(data["name"], data.get("genre", ""),
@@ -336,9 +343,13 @@ def download_plan(cloud, session, store, status: dict, previous: dict[str, str],
                 cover_path=cover if not personal else cover or (old.cover_path if old else None),
                 created_at=old.created_at if old else _local_date(data.get("created_at") or item.updated_at),
                 artist_names=list(data["artists"]), tracks=tracks,
+                excluded_tracks={index for index in data.get("excluded_tracks") or ()
+                                 if type(index) is int and 0 <= index < len(tracks)},
                 release_type=(str(data.get("release_type") or "").strip()[:80] or (old.release_type if old else "")))
         elif item.kind == "rating":
             ratings_by_album[data["album_id"]][data["rater_key"]] = item
+        if progress is not None:
+            progress(done, total)
 
     for album_id, album in albums.items():
         rating_items = list(ratings_by_album[album_id].values())
@@ -353,15 +364,17 @@ def download_plan(cloud, session, store, status: dict, previous: dict[str, str],
                 rater_names=[members.get(column["rater_key"], column["name"]) for column in columns],
                 rater_ids=[None if column["rater_key"].startswith("local-") else column["rater_key"]
                            for column in columns],
-                values=[[column["scores"].get(key) for column in columns] for key in keys],
+                values=[[None if index in album.excluded_tracks else column["scores"].get(key)
+                         for column in columns] for index, key in enumerate(keys)],
                 rated_at=max([album.rated_at or "", *(_local_date(item.updated_at) for item in rating_items)]),
             )
+            ratings = merge_rater_columns(ratings, members)
             if ratings.filled_count():
                 albums[album_id] = replace(album, cloud_id=album_id, ratings=ratings,
                                            rating=ratings.album_average(), rated_at=ratings.rated_at or None)
             else:
                 albums[album_id] = replace(album, ratings=None, rating=None, rated_at=None)
-        elif (summary := accepted.get(f"summary:{album_id}")) is not None:
+        elif not album.excluded_tracks and (summary := accepted.get(f"summary:{album_id}")) is not None:
             albums[album_id] = replace(album, rating=summary[0].payload["average"],
                                        rated_at=_local_date(summary[0].updated_at) or album.rated_at)
         if f"album:{album_id}" in shared and not albums[album_id].cloud_id:
