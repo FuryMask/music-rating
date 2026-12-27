@@ -1,8 +1,7 @@
 """Анимация «падения сверху» — появление содержимого окна и страниц.
 
-По ТЗ: когда главное окно открывается, все обложки, текст и кнопки
-ПАДАЮТ СВЕРХУ, начавшись с нулевой прозрачности; длительность —
-0.250 секунды. Такие же анимации — на страницах «Смотреть все»
+Когда главное окно открывается, обложки, текст и кнопки плавно
+проявляются сверху. Такие же анимации — на страницах «Смотреть все»
 (collection_page) и «Дискография» (artist_detail).
 
 Как это работает (для каждого виджета отдельно):
@@ -42,7 +41,9 @@ from PySide6.QtCore import (
 )
 from PySide6.QtWidgets import QGraphicsOpacityEffect, QWidget
 
-DROP_MS = 250      # длительность по ТЗ — 0.250 секунды
+CARD_REVEAL_MS = 400
+CARD_OFFSET = 14
+DROP_MS = 320      # появление разделов и карточек медиатеки
 DROP_OFFSET = 24   # стартовая высота падения, px
 BLOCK_PAD_MS = 60  # запас блокировки мыши после конца анимации
 
@@ -58,6 +59,7 @@ def pre_hide(widgets: list[QWidget]) -> None:
     for widget in widgets:
         if widget is None or not shiboken6.isValid(widget):
             continue
+        widget._drop_pending = None
         previous = getattr(widget, "_drop_anim", None)
         if previous is not None and previous.state() == QAbstractAnimation.State.Running:
             previous.setCurrentTime(previous.duration())
@@ -74,6 +76,16 @@ def queue_drop_in(owner: QWidget, widgets: list[QWidget], **options) -> None:
                 if widget is not None and shiboken6.isValid(widget) and not widget.isHidden()]
     pre_hide(prepared)
     QTimer.singleShot(0, owner, lambda: run_drop_in(prepared, **options))
+
+
+def queue_card_entrance(owner: QWidget, cards: list[QWidget], *, filtered: bool = False) -> None:
+    """Общий каскад обложек. На больших экранах ограничиваем ожидание последней."""
+    if not cards:
+        return
+    max_delay = 120 if filtered else 600
+    stagger = min(22, max_delay // max(1, len(cards) - 1))
+    queue_drop_in(owner, cards, ms=230 if filtered else CARD_REVEAL_MS,
+                  offset=8 if filtered else CARD_OFFSET, stagger=stagger)
 
 
 def _discard_pre_hide(widget: QWidget) -> None:

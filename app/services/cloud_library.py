@@ -174,8 +174,11 @@ class CloudLibrary:
         self._opener = build_opener(_NoRedirects())
 
     def _request(self, path: str, *, body=None, session: CloudSession | None = None,
-                 content_type: str = "application/json", binary: bool = False, method: str | None = None):
+                 content_type: str = "application/json", binary: bool = False, method: str | None = None,
+                 return_rows: bool = False):
         headers = {"apikey": self._public_key, "Accept": "*/*" if binary else "application/json"}
+        if return_rows:
+            headers["Prefer"] = "return=representation"
         if session is not None:
             headers["Authorization"] = f"Bearer {session.access_token}"
         if body is not None:

@@ -88,7 +88,7 @@ from checks.fixtures.library import populate_library
 populate_library(STORE)
 from app.ui.main_window import MainWindow
 from app.ui.widgets.cover_view import CoverView
-from app.ui.widgets.drop_animation import DROP_MS
+from app.ui.widgets.drop_animation import CARD_REVEAL_MS, DROP_MS
 from app.ui.widgets.toast import (
     KIND_ERROR,
     KIND_SUCCESS,
@@ -319,16 +319,21 @@ for i in range(win.list_page.grid.count()):
     if w is not None:
         list_finals[w] = (w.x(), w.y())
 back_final = win.list_page.btn_back.pos()
+visible = [w for w in list_finals if not w.visibleRegion().isEmpty()]
 win.list_page.play_drop_animation()
-check("список: карточки падают (эффект активен)",
-      any(w.graphicsEffect() is not None for w in list_finals)
-      and win.list_page.btn_back.graphicsEffect() is not None)
-check("список: карточки прозрачны до начала анимации",
-      all(w.graphicsEffect().opacity() == 0.0 for w in list_finals))
+check("список: видимые карточки и кнопка возврата проявляются",
+      len(visible) > 1 and win.list_page.btn_back.graphicsEffect() is not None)
+check("список: видимые карточки прозрачны до начала анимации",
+      all(w.graphicsEffect() is not None and w.graphicsEffect().opacity() == 0.0
+          for w in visible))
+check("список: нет эффектов на карточках ниже экрана",
+      all(w.graphicsEffect() is None for w in list_finals if w not in visible))
 app.processEvents()
-check("список: карточки подняты вверх перед падением",
-      all(w.y() < pos[1] for w, pos in list_finals.items()))
-QTest.qWait(DROP_MS + 250)
+check("список: первая карточка поднята, остальные ждут начала каскада",
+      visible[0].y() < list_finals[visible[0]][1]
+      and visible[0]._drop_anim.duration() == CARD_REVEAL_MS
+      and visible[-1]._drop_pending is not None)
+QTest.qWait(CARD_REVEAL_MS + 22 * len(visible) + 200)
 check("список: анимация завершена, эффекты сняты",
       all(w.graphicsEffect() is None for w in list_finals)
       and win.list_page.btn_back.graphicsEffect() is None)

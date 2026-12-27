@@ -30,9 +30,10 @@ from pathlib import Path
 from urllib.parse import quote, unquote
 from xml.sax.saxutils import escape
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -56,6 +57,7 @@ from app.ui.widgets.drop_animation import queue_drop_in
 from app.ui.widgets.glass import line_icon
 from app.ui.widgets.hoverable import HoverButton
 from app.ui.widgets.motion import BASE_MS, SmoothScrollArea
+from app.ui.widgets.track_note_button import add_track_title
 from app.ui.widgets.track_row import TRACK_INDEX_WIDTH, TRACK_ROW_HEIGHT
 
 COVER_RADIUS = 12
@@ -103,6 +105,8 @@ class AlbumDetailPage(QWidget):
     """Страница альбома в рабочей зоне."""
 
     back_clicked = Signal()
+    notes_requested = Signal(object, int)
+    album_notes_requested = Signal(object)
     delete_requested = Signal(object)  # Album — «Удалить» → подтверждение
     edit_requested = Signal(object)    # Album — «Редактировать» → мастер
     rate_requested = Signal(object)    # Album — открыть мастер оценки
@@ -190,9 +194,23 @@ class AlbumDetailPage(QWidget):
 
         self.lbl_title = QLabel(text_holder)
         self.lbl_title.setObjectName("detailTitle")
+        self.lbl_title.setTextFormat(Qt.TextFormat.PlainText)
         self.lbl_title.setWordWrap(True)
-        self.lbl_title.setMaximumWidth(DETAIL_TITLE_MAX)
-        text_col.addWidget(self.lbl_title)
+        self.lbl_title.setMinimumWidth(1)
+        self.btn_album_notes = HoverButton(parent=text_holder, outline_radius=9)
+        self.btn_album_notes.setObjectName("albumNoteButton")
+        self.btn_album_notes.setFixedSize(34, 44)
+        self.btn_album_notes.setIcon(line_icon("memo", 22))
+        self.btn_album_notes.setIconSize(QSize(22, 22))
+        self.btn_album_notes.setToolTip("Заметки к альбому")
+        self.btn_album_notes.setAccessibleName("Заметки к альбому")
+        self.btn_album_notes.clicked.connect(lambda: self.album_notes_requested.emit(self._album))
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        title_row.addWidget(self.lbl_title, 1)
+        title_row.addWidget(self.btn_album_notes, 0, Qt.AlignmentFlag.AlignTop)
+        title_row.addStretch(0)
+        text_col.addLayout(title_row)
 
         # Имена исполнителей — ссылки на их страницы (rich text)
         self.lbl_artists = QLabel(text_holder)
@@ -223,8 +241,9 @@ class AlbumDetailPage(QWidget):
 
         text_col.addStretch(1)
 
-        info_row.addWidget(text_holder, 0, Qt.AlignmentFlag.AlignVCenter)
-        info_row.addStretch(1)
+        self._details = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self._details.addWidget(text_holder, 1, Qt.AlignmentFlag.AlignVCenter)
+        info_row.addLayout(self._details, 1)
 
         # --- Действие с оценкой —
         # на уровне обложки, В САМОМ ПРАВОМ краю (Task 22, п. 4).
@@ -247,7 +266,7 @@ class AlbumDetailPage(QWidget):
             lambda: self.rate_requested.emit(self._album)
         )
         rate_v.addWidget(self.btn_rate, 0, Qt.AlignmentFlag.AlignHCenter)
-        info_row.addWidget(self.rate_side, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._details.addWidget(self.rate_side, 0, Qt.AlignmentFlag.AlignVCenter)
         root.addLayout(info_row)
 
         # --- Треклист или сетка оценок (Task 22, п. 4) -------------
@@ -281,6 +300,16 @@ class AlbumDetailPage(QWidget):
         root.addWidget(self.tracks_frame, 1)
 
     # --- Данные ---
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        # В узком окне оставляем место справа от названия для значка заметок.
+        compact = self.width() < 840
+        self._details.setDirection(QBoxLayout.Direction.TopToBottom if compact
+                                   else QBoxLayout.Direction.LeftToRight)
+        self._details.setSpacing(0 if compact else 20)
+        self._details.setAlignment(self.rate_side, Qt.AlignmentFlag.AlignLeft if compact
+                                   else Qt.AlignmentFlag.AlignVCenter)
+
     @property
     def album(self) -> Album | None:
         """Альбом, показанный на странице (для стека навигации)."""
@@ -297,6 +326,10 @@ class AlbumDetailPage(QWidget):
             self.cover.set_placeholder(album.cover_letter, album.cover_color)
 
         self.lbl_title.setText(album.title)
+        self.lbl_title.setToolTip(album.title)
+        self.lbl_title.ensurePolished()
+        width = self.lbl_title.fontMetrics().horizontalAdvance(album.title)
+        self.lbl_title.setMaximumWidth(min(DETAIL_TITLE_MAX, width + 3))
         self.lbl_artists.setText(self._artists_html(album))
         self.lbl_meta.setText(album.meta_text)
         self.lbl_old_mark.setVisible(album.source_id in self._excel_albums)
@@ -402,6 +435,7 @@ class AlbumDetailPage(QWidget):
             self.tracks_v.addWidget(self._make_track_row(
                 index_text=f"{t_index + 1:02d}",
                 title_text=track.title,
+                row_index=t_index,
                 artists_text=(
                     " · ".join(a.name for a in track.artists) or "—"
                 ),
@@ -424,6 +458,7 @@ class AlbumDetailPage(QWidget):
         is_last: bool = False,
         rater_names: list[str] | None = None,
         values: list[float | None] | None = None,
+        row_index: int = 0,
     ) -> QWidget:
         """Строка сегмента: номер, название, исполнители трека.
 
@@ -448,11 +483,8 @@ class AlbumDetailPage(QWidget):
         lbl_index.setFixedWidth(TRACK_INDEX_WIDTH)
         lay.addWidget(lbl_index)
 
-        lbl_title = QLabel(title_text, row)
-        lbl_title.setObjectName(
-            "rateHeadTitle" if header else "trackRowTitle"
-        )
-        lay.addWidget(lbl_title, 1)
+        add_track_title(lay, title_text, None if header else
+                        lambda: self.notes_requested.emit(self._album, row_index))
 
         if not header:
             lbl_artists = QLabel(artists_text, row)

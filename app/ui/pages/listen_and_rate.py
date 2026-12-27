@@ -42,14 +42,14 @@ from app.ui.widgets.player_status import PlayerStatus
 from app.ui.widgets.task_progress import TaskProgressBar
 from app.ui.widgets.track_lyrics import TrackLyricsPanel
 
-SHOW_RATINGS_MS = 7000
 PAUSE_MS = 3000
 START_TIMEOUT = 8
 AUTOPLAY_GRACE = 0.9
 TRACK_CHANGE_GRACE = 0.8
 COVER_SIZE = 200
+RATING_WIDTH = 200
 LYRICS_WIDTH = 410
-LYRICS_GAP = 20
+SIDE_PANEL_GAP = 20
 LYRICS_REVEAL_MS = 300
 TIMELINE_WIDTH = 320
 REVEAL_MS = 550
@@ -176,6 +176,7 @@ class ListenAndRatePage(QWidget):
     minimize_requested = Signal()
     playback_controls_changed = Signal(bool, bool)
     track_changed = Signal(int)
+    notes_requested = Signal(object, int, int, int)
     _media_result = Signal(int, str, object, bool, str)
     _autoplay_result = Signal(int, object, bool)
 
@@ -207,8 +208,6 @@ class ListenAndRatePage(QWidget):
         self._seek_deadline = 0.0
         self._seek_notice_until = 0.0
         self._rating_invalid = False
-        self._ratings_requested = False
-        self._rating_progress = 0.0
         self._cover_hovered = False
         self._lyrics_open = False
         self._lyrics_progress = 0.0
@@ -337,8 +336,6 @@ class ListenAndRatePage(QWidget):
         self._cover_row.setFixedHeight(COVER_SIZE)
         self.cover = CoverView(self._cover_row, radius=20)
         self.cover.setGeometry(0, 0, COVER_SIZE, COVER_SIZE)
-        self._cover_fade = _PlayerReveal(self.cover)
-        self.cover.setGraphicsEffect(self._cover_fade)
         root.addWidget(self._cover_row)
         root.addStretch()
 
@@ -360,7 +357,6 @@ class ListenAndRatePage(QWidget):
         self._lyrics_animation = self._animation(LYRICS_REVEAL_MS, self._apply_lyrics_progress)
 
         self._rating_panel = QWidget(self._cover_row)
-        self._rating_panel.setGeometry(self.cover.geometry())
         panel_layout = QVBoxLayout(self._rating_panel)
         panel_layout.setContentsMargins(0, 0, 0, 0)
         panel_layout.setSpacing(8)
@@ -379,13 +375,14 @@ class ListenAndRatePage(QWidget):
         self.rating_error = QLabel(self._rating_panel)
         self.rating_error.setObjectName("errorHint")
         self.rating_error.setWordWrap(True)
+        self.rating_error.setText("Оценку 11 можно поставить один раз на участника.")
         self.rating_error.hide()
         panel_layout.addWidget(self.rating_error)
         panel_layout.addStretch(1)
         self._rating_reveal = _PlayerReveal(self._rating_panel, QPoint(0, 20))
         self._rating_panel.setGraphicsEffect(self._rating_reveal)
         self._rating_reveal.set_progress(0.0)
-        self._ratings_animation = self._animation(REVEAL_MS, self._apply_rating_progress)
+        self._text_animation.valueChanged.connect(self._rating_reveal.set_progress)
         self._rating_panel.hide()
         self._cover_row.installEventFilter(self)
 
@@ -397,6 +394,9 @@ class ListenAndRatePage(QWidget):
         self.fullscreen_button = self._button("fullscreen", "Полноэкранный режим")
         self.fullscreen_button.clicked.connect(self._toggle_fullscreen)
         controls.addWidget(self.fullscreen_button)
+        self.notes_button = self._button("memo", "Заметки к треку")
+        self.notes_button.clicked.connect(self._open_notes)
+        controls.addWidget(self.notes_button)
         controls.addStretch()
         self.previous_button = self._button("back", "Предыдущий трек")
         self.previous_button.clicked.connect(self._previous_track)
@@ -409,6 +409,10 @@ class ListenAndRatePage(QWidget):
         controls.addWidget(self.next_button)
         self._add_idle_widget(footer)
         root.addWidget(footer)
+
+    def _open_notes(self) -> None:
+        if self._index >= 0:
+            self.notes_requested.emit(self._album, self._index, self._position_ms, self._duration_ms)
 
     def _make_timeline(self) -> QWidget:
         timeline = QWidget(self)
@@ -520,12 +524,11 @@ class ListenAndRatePage(QWidget):
         for effect in self._idle_effects:
             effect.set_opacity(opacity)
         self._rating_reveal.set_opacity(opacity)
-        self._sync_cover()
 
     def _finish_idle_fade(self) -> None:
         for widget in self._idle_widgets:
             widget.setVisible(not self._idle)
-        self._rating_panel.setVisible(not self._idle and self._ratings_requested)
+        self._rating_panel.setVisible(not self._idle and self._index >= 0)
         if self._idle:
             self.setCursor(Qt.CursorShape.BlankCursor)
         else:
@@ -597,23 +600,26 @@ class ListenAndRatePage(QWidget):
 
     def _layout_cover_row(self) -> None:
         width = self._cover_row.width()
-        panel_width = max(0, min(LYRICS_WIDTH, width - COVER_SIZE - LYRICS_GAP))
-        closed_x = (width - COVER_SIZE) / 2
-        cover_x = round(closed_x - (panel_width + LYRICS_GAP) * self._lyrics_progress / 2)
-        cover_rect = QRect(max(0, cover_x), 0, COVER_SIZE, COVER_SIZE)
+        closed_x = max(0, (width - COVER_SIZE) // 2)
+        rating_width = min(RATING_WIDTH, max(0, closed_x - SIDE_PANEL_GAP))
+        min_cover_x = rating_width + SIDE_PANEL_GAP if rating_width else 0
+        lyrics_width = max(0, min(LYRICS_WIDTH, width - min_cover_x - COVER_SIZE - SIDE_PANEL_GAP))
+        cover_x = max(min_cover_x, round(closed_x - (lyrics_width + SIDE_PANEL_GAP) * self._lyrics_progress / 2))
+        cover_rect = QRect(cover_x, 0, COVER_SIZE, COVER_SIZE)
         if cover_rect != self.cover.geometry():
             self.cover.setGeometry(cover_rect)
             if not self.cover.rect().contains(self.cover.mapFromGlobal(QCursor.pos())):
                 self._cover_hovered = False
-        self._rating_panel.setGeometry(cover_rect)
-        self.lyrics_panel.setGeometry(cover_rect.right() + 1 + LYRICS_GAP, 0, panel_width, COVER_SIZE)
-        self.lyrics_panel.setVisible(panel_width > 0 and (self._lyrics_open or self._lyrics_progress > 0))
+        rating_x = max(0, cover_x - SIDE_PANEL_GAP - rating_width)
+        self._rating_panel.setGeometry(rating_x, 0, rating_width, COVER_SIZE)
+        self.lyrics_panel.setGeometry(cover_x + COVER_SIZE + SIDE_PANEL_GAP, 0, lyrics_width, COVER_SIZE)
+        self.lyrics_panel.setVisible(lyrics_width > 0 and (self._lyrics_open or self._lyrics_progress > 0))
         self._sync_lyrics_button()
 
     def _sync_lyrics_button(self) -> None:
         self.lyrics_button.setVisible(
             self._cover_hovered and self.cover.isVisible() and not self._idle
-            and not self._ratings_requested and self.lyrics_panel.width() >= 120
+            and self.lyrics_panel.width() >= 120
         )
 
     def _apply_lyrics_progress(self, progress: float) -> None:
@@ -686,40 +692,6 @@ class ListenAndRatePage(QWidget):
             if query == self._lyrics_query:
                 self._lyrics_client.cancel()
                 self._lyrics_loaded(lyrics, "")
-
-    def _layout_ratings(self) -> None:
-        self.rating_area.setMaximumHeight(self.rating_layout.sizeHint().height())
-
-    def _apply_rating_progress(self, progress: float) -> None:
-        self._rating_progress = progress
-        self._rating_reveal.set_progress(progress)
-        self._sync_cover()
-
-    def _sync_cover(self) -> None:
-        opacity = 1 - self._rating_progress * self._idle_opacity
-        self._cover_fade.set_opacity(opacity)
-        self.cover.setVisible(opacity > 0)
-        self._sync_lyrics_button()
-
-    def _set_ratings_visible(self, visible: bool) -> None:
-        if visible == self._ratings_requested:
-            return
-        self._ratings_requested = visible
-        self._ratings_animation.stop()
-        if visible:
-            self._record_activity()
-        self._rating_panel.setVisible(visible)
-        self._sync_lyrics_button()
-        if visible:
-            self.rating_area.setEnabled(True)
-            self._layout_ratings()
-        target = float(visible)
-        if reduced_motion() or target == self._rating_progress:
-            self._apply_rating_progress(target)
-            return
-        self._ratings_animation.setStartValue(self._rating_progress)
-        self._ratings_animation.setEndValue(target)
-        self._ratings_animation.start()
 
     def _update_timeline(self, position: int, duration: int) -> None:
         position = max(0, min(position, duration) if duration > 0 else position)
@@ -838,7 +810,6 @@ class ListenAndRatePage(QWidget):
         self._album = album
         self._autoplay_album = album.title
         self._queue = []
-        self._index = -1
         self.cover.set_placeholder(album.cover_letter, album.cover_color)
         path = STORE.resolve(album.cover_path)
         if path is not None:
@@ -931,12 +902,12 @@ class ListenAndRatePage(QWidget):
         track = self._album.tracks[index]
         self.counter.setText(f"{self._app_name} · {index + 1} / {len(self._album.tracks)}")
         self._text_animation.stop()
-        animate_text = not reduced_motion()
-        self._text_reveal.set_progress(0.0 if animate_text else 1.0)
+        animate = not reduced_motion()
+        progress = 0.0 if animate else 1.0
+        self._text_reveal.set_progress(progress)
+        self._rating_reveal.set_progress(progress)
         self.title_label.setText(track.title)
         self.artist_label.setText(" · ".join(artist.name for artist in track.artists) or self._album.artists_text)
-        if animate_text:
-            self._text_animation.start()
         self._update_timeline(0, self._queue[index].duration_ms if self._queue else 0)
         self._refresh_lyrics()
         self._matched = False
@@ -945,8 +916,12 @@ class ListenAndRatePage(QWidget):
         self._set_pause_enabled(False)
         self.next_button.setEnabled(bool(self._queue))
         self.retry_button.hide()
-        self._set_ratings_visible(False)
         self.track_changed.emit(index)
+        self.rating_area.setMaximumHeight(self.rating_layout.sizeHint().height())
+        self.rating_area.verticalScrollBar().setValue(0)
+        self._rating_panel.setVisible(not self._idle)
+        if animate:
+            self._text_animation.start()
 
     def _request_track(self, *, from_index: int | None = None, action: str = "next") -> None:
         if not self._queue:
@@ -967,7 +942,6 @@ class ListenAndRatePage(QWidget):
         self._update_timeline(0, self._queue[self._index].duration_ms)
         self._set_pause_enabled(False)
         self.next_button.setEnabled(True)
-        self._set_ratings_visible(False)
         self.retry_button.hide()
         start_album = self._index == 0 and self._track_change is None
         self._waiting_to_open = start_album and not self._client_opened
@@ -1112,7 +1086,6 @@ class ListenAndRatePage(QWidget):
             if action == "tail":
                 self._phase = "tail"
                 self._deadline = monotonic() + 8
-                self.rating_area.setEnabled(False)
                 self.status.setText("Дослушиваем трек…")
             if action == "play" and self._phase == "tail":
                 self._deadline = monotonic() + 8
@@ -1222,28 +1195,23 @@ class ListenAndRatePage(QWidget):
         if duration <= 0 or (snapshot.duration_ms <= 0 and position <= 0):
             self.status.setText("Клиент пока не передаёт позицию воспроизведения.")
             return
-        if duration > 0 and remaining <= SHOW_RATINGS_MS:
-            self._set_ratings_visible(True)
-            if remaining <= PAUSE_MS:
-                self._set_pause_enabled(False)
-                if self._queued_seek is not None:
-                    return
-                if snapshot.playing:
-                    if self._call("gate"):
-                        self._phase = "confirm_gate"
-                        self._deadline = now + 1.5
-                        self._sync_seek_control()
-                else:
-                    self._pause_for_ratings()
+        if remaining <= PAUSE_MS:
+            self._set_pause_enabled(False)
+            if self._queued_seek is not None:
                 return
-        else:
-            self._set_ratings_visible(False)
+            if snapshot.playing:
+                if self._call("gate"):
+                    self._phase = "confirm_gate"
+                    self._deadline = now + 1.5
+                    self._sync_seek_control()
+            else:
+                self._pause_for_ratings()
+            return
         if now >= self._seek_notice_until:
             self.status.setText(f"Воспроизведение в «{self._app_name}»" if snapshot.playing else "Воспроизведение приостановлено")
 
     def _pause_for_ratings(self) -> None:
         self._phase = "gate"
-        self._set_ratings_visible(True)
         self._set_pause_enabled(not self._rating_invalid
                                      and self._queued_seek is None and self._seek_target is None)
         self.status.setText("Пауза для оценки · ▶ дослушать · → следующий трек")
@@ -1273,10 +1241,7 @@ class ListenAndRatePage(QWidget):
 
     def set_rating_error(self, invalid: bool) -> None:
         self._rating_invalid = invalid
-        self.rating_error.setText("Оценку 11 можно поставить один раз на участника.")
         self.rating_error.setVisible(invalid)
-        if self._ratings_requested:
-            self._layout_ratings()
         if self._phase == "gate":
             self._set_pause_enabled(not invalid and self._pending_action != "tail"
                                          and self._queued_seek is None and self._seek_target is None)
@@ -1330,7 +1295,6 @@ class ListenAndRatePage(QWidget):
             self._phase = "error"
             self._poll.stop()
             self._pending_action = None
-            self._set_ratings_visible(False)
             self._reset_seek()
         self.status.setText(message)
         self.retry_button.setText("Обновить подключение" if self._client_opened or self._index > 0
@@ -1349,9 +1313,7 @@ class ListenAndRatePage(QWidget):
         self._poll.stop()
         self._text_animation.stop()
         self._set_lyrics_open(False, animate=False)
-        self._set_ratings_visible(False)
-        self._ratings_animation.stop()
-        self._apply_rating_progress(0.0)
+        self._rating_panel.hide()
         self.previous_button.setEnabled(False)
         self.next_button.setEnabled(False)
         self._track_change = None
@@ -1367,6 +1329,7 @@ class ListenAndRatePage(QWidget):
             track = self._queue[self._index]
             if not self._call("cleanup", track):
                 self._cleanup = track, self._backend
+        self._index = -1
         self._phase = "idle"
 
     def resizeEvent(self, event) -> None:

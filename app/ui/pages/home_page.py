@@ -32,8 +32,8 @@ from app.store import STORE
 from app.ui.pages.collection_page import MODE_ARTISTS, MODE_RATED, MODE_UNRATED
 from app.ui.widgets import AlbumCard, ArtistCard, Section, ViewAllTile
 from app.ui.widgets.album_card import CARD_SIZE
-from app.ui.widgets.drop_animation import queue_drop_in
-from app.ui.widgets.motion import BASE_MS, SmoothScrollArea
+from app.ui.widgets.drop_animation import queue_card_entrance
+from app.ui.widgets.motion import SmoothScrollArea
 from app.ui.widgets.section import CARD_SPACING, EDGE_PAD
 
 PAGE_MARGIN = 28          # отступы страницы от краёв рабочей зоны
@@ -100,7 +100,7 @@ class HomePage(SmoothScrollArea):
         for section in (self.section_recent, self.section_rated,
                         self.section_unrated, self.section_artists):
             cards.extend(section.cards())
-        queue_drop_in(self, cards, ms=BASE_MS + 20, offset=14, stagger=22)
+        queue_card_entrance(self, cards)
 
     # --- Перестройка по данным базы ---
     def _data_signature(self) -> tuple:

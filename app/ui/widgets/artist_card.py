@@ -22,7 +22,7 @@ Task 39: фото так же «дышит» при наведении (приб
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import QLabel, QWidget
 
-from app.models import Artist
+from app.models import Album, Artist
 from app.store import STORE
 from app.theme import TEXT_MUTED, rating_color
 from app.ui.widgets import art_cache
@@ -41,9 +41,12 @@ class ArtistCard(Hoverable, QWidget):
 
     clicked = Signal(object)  # Artist этой карточки
 
-    def __init__(self, artist: Artist, parent: QWidget | None = None) -> None:
+    def __init__(self, artist: Artist, parent: QWidget | None = None,
+                 *, albums: list[Album] | None = None) -> None:
         super().__init__(parent)
         self.artist = artist
+        if albums is None:
+            albums = STORE.artist_albums(artist.name)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self.photo = CoverView(
@@ -52,7 +55,7 @@ class ArtistCard(Hoverable, QWidget):
         )
         # Фото: своё; если нет — аватар-обложка (один раз, см. store)
         pixmap = art_cache.load_pixmap(
-            STORE.resolve(STORE.artist_avatar_path(artist))
+            STORE.resolve(STORE.artist_avatar_path(artist, albums=albums))
         )
         if pixmap is not None:
             self.photo.set_photo(pixmap)
@@ -62,7 +65,7 @@ class ArtistCard(Hoverable, QWidget):
         self.name.setStyleSheet(f"color: {NAME_COLOR};")
 
         # Средняя оценка альбомов исполнителя вместо жанра
-        average = STORE.artist_average_rating(artist.name)
+        average = STORE.discography_rating(albums)
         self.rating = QLabel(
             f"{average:.1f}" if average is not None else "—", self
         )

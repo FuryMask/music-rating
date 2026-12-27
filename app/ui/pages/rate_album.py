@@ -64,6 +64,7 @@ from app.ui.widgets.glass import line_icon
 from app.ui.widgets.hoverable import HOVER_MS, HoverButton
 from app.ui.widgets.mini_player import MiniPlayer, MiniPlayerTransition
 from app.ui.widgets.motion import SmoothScrollArea, reduced_motion
+from app.ui.widgets.track_note_button import add_track_title
 from app.ui.widgets.track_row import TRACK_INDEX_WIDTH, TRACK_ROW_HEIGHT
 from app.ui.widgets.toast import KIND_ERROR, notify
 from app.ui.widgets.user_avatar import user_avatar_icon
@@ -152,6 +153,7 @@ def _parse_cell(text: str) -> float | None:
 class RateAlbumOverlay(QWidget):
     """Полнооконный интерфейс оценивания альбома (3 этапа)."""
 
+    notes_requested = Signal(object, int, int, int)
     album_rated = Signal(object)  # Album — «Готово» сохранил оценки
 
     def __init__(self, parent: QWidget) -> None:
@@ -550,11 +552,8 @@ class RateAlbumOverlay(QWidget):
         lbl_index.setFixedWidth(TRACK_INDEX_WIDTH)
         lay.addWidget(lbl_index)
 
-        lbl_title = QLabel(title_text, row)
-        lbl_title.setObjectName(
-            "rateHeadTitle" if header else "trackRowTitle"
-        )
-        lay.addWidget(lbl_title, 1)
+        add_track_title(lay, title_text, None if header else
+                        lambda: self.notes_requested.emit(self._album, row_index, 0, 0))
 
         if not header:
             lbl_artists = QLabel(artists_text, row)
@@ -882,6 +881,7 @@ class RateAlbumOverlay(QWidget):
             self._player.closed.connect(self._close_player)
             self._player.completed.connect(self._player_completed)
             self._player.track_changed.connect(self._build_player_cells)
+            self._player.notes_requested.connect(self.notes_requested)
             self._player.minimize_requested.connect(self._minimize_player)
         self._surface.setCurrentWidget(self._player)
         self._player.setFocus()

@@ -506,7 +506,7 @@ class MusicStore:
         """Имена всех исполнителей — для автодополнения поиска."""
         return [a.name for a in self.artists]
 
-    def artist_avatar_path(self, artist: Artist) -> str | None:
+    def artist_avatar_path(self, artist: Artist, *, albums: list[Album] | None = None) -> str | None:
         """Картинка для показа вместо заглушки: фото ИЛИ аватар.
 
         Если у исполнителя нет своего фото и релизов из Яндекс Музыки,
@@ -518,7 +518,8 @@ class MusicStore:
         """
         if artist.photo_path:
             return artist.photo_path
-        albums = self.artist_albums(artist.name)
+        if albums is None:
+            albums = self.artist_albums(artist.name)
         if any(album.source_id.startswith("yandex:") for album in albums):
             return None
         if artist.avatar_path is not None:
@@ -614,6 +615,14 @@ class MusicStore:
                 track.artists[:] = [credit for credit in track.artists if credit.name != name]
         self.prune_covers()
 
+    def artist_discographies(self) -> dict[str, list[Album]]:
+        """Собрать дискографии для полного списка за один проход по медиатеке."""
+        by_name: dict[str, list[Album]] = {}
+        for album in reversed(self.albums):
+            for key in {name.strip().casefold() for name in album.artist_names}:
+                by_name.setdefault(key, []).append(album)
+        return by_name
+
     def artist_albums(self, name: str) -> list[Album]:
         """Дискография исполнителя: альбомы, где он автор или соавтор.
 
@@ -640,8 +649,12 @@ class MusicStore:
         artist = self.find_artist(name)
         if artist is not None and artist.genre:
             return artist.genre
+        return self.discography_genre(self.artist_albums(name))
+
+    @staticmethod
+    def discography_genre(albums: list[Album]) -> str:
         counts: dict[str, int] = {}
-        for album in reversed(self.artist_albums(name)):
+        for album in reversed(albums):
             if album.genre:
                 counts[album.genre] = counts.get(album.genre, 0) + 1
         if not counts:
@@ -658,11 +671,11 @@ class MusicStore:
         Учитываются оценки альбомов из дискографии автора или соавтора.
         Если оценённых альбомов нет, возвращается None.
         """
-        values = [
-            album.rating
-            for album in reversed(self.artist_albums(name))
-            if album.rating is not None
-        ]
+        return self.discography_rating(self.artist_albums(name))
+
+    @staticmethod
+    def discography_rating(albums: list[Album]) -> float | None:
+        values = [album.rating for album in reversed(albums) if album.rating is not None]
         if not values:
             return None
         return round(sum(values) / len(values), 1)

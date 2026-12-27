@@ -30,6 +30,7 @@ from app.ui.dialogs.create_choice_dialog import CreateChoiceOverlay
 from app.ui.dialogs.delete_confirm_dialog import DeleteConfirmOverlay
 from app.ui.dialogs.profile_dialog import ProfileOverlay
 from app.ui.dialogs.rate_after_create_dialog import RateAfterCreateOverlay
+from app.ui.dialogs.track_notes_dialog import TrackNotesDialog
 from app.ui.pages import HomePage
 from app.ui.pages.album_detail import AlbumDetailPage
 from app.ui.pages.annual_recap import AnnualRecapOverlay
@@ -92,6 +93,7 @@ class MainWindow(QMainWindow):
         # 1. Верхняя полоса с поиском
         self._recap_directory = DATA_DIR / "recaps"
         self._cloud_upload = CloudUploadDialog(self)
+        self._track_notes = TrackNotesDialog(self, self._cloud_upload)
         year = max(self._recap_records(), default=None)
         self.top_bar = TopBar(central, recap_year=year)
         self._annual_recap: AnnualRecapOverlay | None = None
@@ -146,6 +148,10 @@ class MainWindow(QMainWindow):
         self.album_page.delete_requested.connect(self._confirm_delete)
         self.album_page.edit_requested.connect(self._open_edit_album)
         self.album_page.rate_requested.connect(self.open_rate_album)
+        self.album_page.album_notes_requested.connect(self._track_notes.open_album)
+        self.album_page.notes_requested.connect(
+            lambda album, index: self._track_notes.open_track(album, index, read_only=True)
+        )
         self.album_page.artist_opened.connect(self.open_artist_by_name)
         self.artist_page.back_clicked.connect(self.close_artist)
         self.artist_page.album_opened.connect(self.open_album)
@@ -304,6 +310,8 @@ class MainWindow(QMainWindow):
                     return True
             if event.key() != Qt.Key.Key_Escape:
                 return False
+            if QApplication.activePopupWidget() is not None:
+                return False  # Сначала закрывается выпадающий список.
             # Esc в поле поиска: очистить ввод (панель закроется сама)
             if obj is self.top_bar.search_input:
                 self.top_bar.search_input.clear()
@@ -338,6 +346,7 @@ class MainWindow(QMainWindow):
                 self._after_create_overlay,  # «оценить сейчас?»
                 self._profile_overlay,     # профиль (вход/регистрация)
                 self._cloud_upload,
+                self._track_notes,
                 self._annual_recap,
             )
         )
@@ -556,6 +565,8 @@ class MainWindow(QMainWindow):
         """Открыть коллекцию из главной страницы или боковой панели."""
         self._push_current()
         self.search_panel.hide()
+        # Область появления карточек определяется при выборе раздела.
+        self.list_page.verticalScrollBar().setValue(0)
         self.list_page.show_mode(mode)
         self._show_page(self.list_page)
 
@@ -664,6 +675,7 @@ class MainWindow(QMainWindow):
         if self._rate_overlay is None:
             self._rate_overlay = RateAlbumOverlay(self)
             self._rate_overlay.album_rated.connect(self._on_album_rated)
+            self._rate_overlay.notes_requested.connect(self._track_notes.open_track)
         if self._rate_overlay.resume_listening():
             return
         self._rate_overlay.set_cloud_members(self._cloud_upload.rating_members(), self._cloud_upload.avatars())
@@ -782,7 +794,7 @@ class MainWindow(QMainWindow):
         if not self._drop_played:
             self._drop_played = True
             # Дать компоновке пересчитаться после показа — затем
-            # содержимое «падает» сверху с проявлением (0.250 с)
+            # содержимое «падает» сверху с проявлением
             QTimer.singleShot(0, self._play_open_drop)
 
     def _play_open_drop(self) -> None:
