@@ -11,7 +11,7 @@ from app.ui.widgets.glass import line_icon
 from app.ui.widgets.hoverable import HoverButton
 from app.ui.widgets.motion import fade_in, reduced_motion
 
-SIZE = 112
+SIZE = 128
 MARGIN = 16
 
 

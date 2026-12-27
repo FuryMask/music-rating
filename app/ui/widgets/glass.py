@@ -25,6 +25,8 @@ _ICONS = {
     "back": "M19 12H5m0 0 6-6m-6 6 6 6",
     "play": "M8 5v14l11-7z",
     "pause": "M9 5v14m6-14v14",
+    "auto-pause": "M10 2h4M18 7l2-2M12 5a8 8 0 1 1 0 16 8 8 0 0 1 0-16zM10 10v6m4-6v6",
+    "auto-pause-off": "M10 2h4M18 7l2-2M9 5.6A8 8 0 0 1 19.4 16M5.2 8.8A8 8 0 0 0 16 20M3 3l18 18",
     "arrow-right": "M5 12h14m0 0-6-6m6 6-6 6",
     "chevron-down": "M6 9l6 6 6-6",
     "chevron-up": "M6 15l6-6 6 6",

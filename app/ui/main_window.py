@@ -723,10 +723,15 @@ class MainWindow(QMainWindow):
             self._cloud_upload.avatar_finished.connect(self._profile_overlay.avatar_finished)
             self._profile_overlay.db_imported.connect(self._on_db_imported)
             self._profile_overlay.recap_requested.connect(self._open_recap_from_profile)
+            self._profile_overlay.transition_changed.connect(self._on_transition_changed)
         self._profile_overlay.set_recap_years(tuple(sorted(self._recap_records(), reverse=True)))
         self._profile_overlay.open(
             session, self._cloud_display_name(session), self._cloud_upload.avatars().get(session.user_id, ""),
         )
+
+    def _on_transition_changed(self, seconds: int) -> None:
+        if self._rate_overlay is not None:
+            self._rate_overlay.set_transition_seconds(seconds)
 
     def _on_db_imported(self) -> None:
         """База импортирована (Task 30): обновить экраны.

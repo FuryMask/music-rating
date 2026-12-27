@@ -59,6 +59,27 @@ def save_visualizer(mode: str) -> None:
         _appearance_settings().setValue("appearance/visualizer", mode)
 
 
+def saved_transition_seconds() -> int:
+    try:
+        seconds = int(_appearance_settings().value("playback/transitionSeconds", 3))
+    except (TypeError, ValueError):
+        return 3
+    return seconds if 0 <= seconds <= 10 else 3
+
+
+def save_transition_seconds(seconds: int) -> None:
+    if 0 <= seconds <= 10:
+        _appearance_settings().setValue("playback/transitionSeconds", seconds)
+
+
+def saved_auto_pause() -> bool:
+    return _appearance_settings().value("playback/autoPause", True, type=bool)
+
+
+def save_auto_pause(enabled: bool) -> None:
+    _appearance_settings().setValue("playback/autoPause", enabled)
+
+
 def _tint(color: QColor, name: str | None) -> QColor:
     hue, saturation, value, alpha = color.getHsvF()
     if name == "Dark" and 0.50 <= hue <= 0.78 and saturation >= 0.05:
@@ -172,6 +193,16 @@ QLabel {{
     border-color: {ACCENT_BORDER};
 }}
 #listenControl:disabled {{ background-color: {BG_CARD}; border-color: {BORDER_SOFT}; }}
+#listenAutoPause {{
+    background-color: transparent;
+    border: 1px solid {BORDER};
+    border-radius: 17px;
+}}
+#listenAutoPause:checked {{
+    background-color: {ACCENT_SOFT};
+    border-color: {ACCENT_BORDER};
+}}
+#listenAutoPause:hover, #listenAutoPause:focus {{ border-color: {ACCENT}; }}
 #listenLyricsButton {{
     background-color: {BG_INPUT};
     border: 1px solid {BORDER};

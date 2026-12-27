@@ -938,6 +938,10 @@ class RateAlbumOverlay(QWidget):
             self._mini_transition.play(self.grab(), cover, backdrop)
         return True
 
+    def set_transition_seconds(self, seconds: int) -> None:
+        if self._player is not None:
+            self._player.set_transition_seconds(seconds)
+
     def reposition_mini_player(self) -> None:
         if self._minimized:
             self._mini_player.reposition()
@@ -977,6 +981,9 @@ class RateAlbumOverlay(QWidget):
             cell.textChanged.connect(original.setText)
             layout.addWidget(cell)
             self._player.rating_layout.addWidget(holder)
+            # У видимой панели Qt откладывает показ новых строк. Они должны
+            # участвовать в sizeHint() сразу, до расчёта высоты в _show_track.
+            holder.show()
             self._player_cells.append(cell)
         self._player.set_rating_error(any(
             field.property("state") == "bad" for field in self._player_cells
