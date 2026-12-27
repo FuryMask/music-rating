@@ -44,12 +44,28 @@ def _track_keys(titles) -> list[str]:
     return keys
 
 
+def _shared_album_id(album: Album, sources: dict[str, str]) -> str:
+    return album.cloud_id or sources.get(album.source_id) or _album_key({
+        "title": album.title, "year": album.year, "artists": album.artist_names,
+    })
+
+
+def shared_album_notes_key(album: Album) -> tuple[str, str]:
+    """Отдельная группа заметок, не зависящая от состава и порядка треков."""
+    # Ключи песен получаются из пары [название, номер повтора].
+    # Для всего альбома используем другой тип ключа в том же хранилище.
+    return _shared_album_id(album, {}), _digest({"scope": "album"})
+
+
+def shared_track_key(album: Album, index: int) -> tuple[str, str]:
+    """Те же ключи, что у оценок, включая номер повтора одноимённого трека."""
+    return _shared_album_id(album, {}), _track_keys(t.title for t in album.tracks)[index]
+
+
 def _album_ids(store, remote=()) -> dict[str, str]:
     sources = {item.payload["source_id"]: item.item_id for item in remote
                if item.kind == "album" and item.payload.get("source_id")}
-    return {album.id: album.cloud_id or sources.get(album.source_id) or _album_key({
-        "title": album.title, "year": album.year, "artists": album.artist_names,
-    }) for album in store.albums}
+    return {album.id: _shared_album_id(album, sources) for album in store.albums}
 
 
 def member_names(status: dict) -> dict[str, str]:

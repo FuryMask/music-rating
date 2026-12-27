@@ -244,6 +244,37 @@ QLineEdit#searchInput:disabled {{
     font-size: 13px;
 }}
 
+/* ---------- Фильтры медиатеки ---------- */
+#collectionFilters QComboBox, #filterToggle, #filterReset {{
+    min-height: 34px;
+    background: {BG_INPUT};
+    border: 1px solid {BORDER};
+    border-radius: 11px;
+    padding: 0 11px;
+    font-size: 13px;
+}}
+#collectionFilters QComboBox::drop-down {{
+    border: none;
+    width: 28px;
+}}
+#collectionFilters QComboBox::down-arrow {{ width: 0; height: 0; }}
+#filterToggle:checked {{
+    background: {ACCENT_SOFT};
+    border-color: {ACCENT_BORDER};
+}}
+#filterReset {{
+    color: {ACCENT};
+    background: transparent;
+    border-color: transparent;
+}}
+#collectionFilters QComboBox:hover, #filterToggle:hover, #filterReset:hover {{
+    background: {BG_HOVER};
+    border-color: {FOCUS};
+}}
+#collectionFilters QComboBox:focus, #filterToggle:focus, #filterReset:focus {{
+    border-color: {ACCENT_BORDER};
+}}
+
 /* ---------- Карточка альбома ---------- */
 /* Цвет названия задаётся inline (плавно белеет при наведении) */
 #albumTitle {{
@@ -737,6 +768,49 @@ QLabel#listTitle {{
 #trackIndex {{
     color: {TEXT_MUTED};
     font-size: 12px;
+}}
+
+#albumNoteButton, #trackNoteButton {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 8px;
+}}
+#albumNoteButton:hover, #albumNoteButton:focus,
+#trackNoteButton:hover, #trackNoteButton:focus {{
+    background: {BG_HOVER};
+    border-color: {ACCENT_BORDER};
+}}
+#dialogCard #notesHeading {{
+    font-size: 19px;
+    font-weight: 700;
+    color: {TEXT};
+}}
+#dialogCard #noteEditor, #dialogCard #trackNote {{
+    background: {BG_INPUT};
+    color: {TEXT};
+    border: 1px solid {BORDER};
+    border-radius: 12px;
+}}
+#dialogCard #noteText {{ background: transparent; color: {TEXT}; border: none; padding: 0; }}
+#dialogCard #noteEditor {{ padding: 9px; }}
+#dialogCard #noteEditor:focus {{ border-color: {ACCENT_BORDER}; }}
+#dialogCard #noteAuthor {{ font-weight: 600; }}
+#dialogCard #noteTime {{
+    color: {ACCENT};
+    font-weight: 700;
+    padding-right: 6px;
+}}
+#noteAction, #noteRemove {{
+    background: transparent;
+    color: {ACCENT};
+    border: none;
+    border-radius: 7px;
+    padding: 5px 8px;
+    font-size: 12px;
+}}
+#noteRemove {{ color: #ffabab; }}
+#noteAction:hover, #noteRemove:hover, #noteAction:focus, #noteRemove:focus {{
+    background: {BG_HOVER};
 }}
 
 #trackRowTitle {{

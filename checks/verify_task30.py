@@ -356,8 +356,21 @@ if isinstance(cards[-1], ViewAllTile):
     cards[-1].clicked.emit()
 
 def shown_albums():
-    cards = [win.list_page.grid.itemAt(i).widget() for i in range(win.list_page.grid.count())]
-    return {card.album.id for card in cards if isinstance(card, AlbumCard)}
+    # Дальние карточки создаются при прокрутке. Проверяем весь путь до конца.
+    app.processEvents()
+    page = win.list_page
+    scroll = page.verticalScrollBar()
+    original = scroll.value()
+    step = max(1, page.viewport().height() // 2)
+    found = set()
+    for pos in range(0, scroll.maximum() + step, step):
+        scroll.setValue(pos)
+        for i in range(page.grid.count()):
+            card = page.grid.itemAt(i).widget()
+            if isinstance(card, AlbumCard) and card.isVisible():
+                found.add(card.album.id)
+    scroll.setValue(original)
+    return found
 
 check("«Смотреть все» открывает только оценённые альбомы",
       win.pages.currentWidget() is win.list_page

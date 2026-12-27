@@ -23,6 +23,7 @@ from app.store import STORE
 from app.theme import BG_MAIN, themed_color
 from app.ui.dialogs.exit_confirm_dialog import _make_blurred
 from app.ui.widgets.glass import line_icon
+from app.services.track_notes import TrackNotes
 from app.ui.widgets.hoverable import HoverButton
 from app.ui.widgets.motion import fade_in
 from app.ui.widgets.task_progress import TaskProgressBar
@@ -641,6 +642,20 @@ class CloudUploadDialog(QDialog):
             self.avatar_finished.emit("")
 
         self._run("Сохраняем аватар…", save, saved, on_error=self.avatar_finished.emit)
+
+    def run_notes(self, user_id: str, action, done, failed) -> None:
+        """Общий с синхронизацией доступ к обновлению сеанса Supabase."""
+        if self._continuation is not None:
+            failed("Дождитесь завершения операции с облаком.")
+            return
+
+        def operation():
+            session = self._active_session()
+            if session.user_id != user_id:
+                raise CloudError("Аккаунт изменился. Откройте заметки заново.")
+            return action(TrackNotes(self._cloud, session))
+
+        self._run("", operation, done, on_error=failed)
 
     def catalog_session(self) -> CloudSession | None:
         return self._session

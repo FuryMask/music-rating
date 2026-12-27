@@ -109,13 +109,17 @@ class ListeningModeTest(unittest.TestCase):
         self.assertTrue(player._waves.isVisible())
 
     def test_title_ratings_and_idle_fades(self) -> None:
-        wizard, player = self.open_player()
+        wizard, player = self.open_player(position=500)
         self.assertEqual(player._text_reveal._progress, 0.0)
         self.assertEqual(player._rating_reveal._progress, 0.0)
         QTest.qWait(220)
         self.assertTrue(0 < player._text_reveal._progress < 1)
         self.assertTrue(0 < player._rating_reveal._progress < 1)
-        self.assertEqual(player._rating_panel.geometry(), player.cover.geometry())
+        self.assertLess(player._rating_panel.geometry().right(), player.cover.x())
+        self.assertEqual(player._rating_panel.height(), player.cover.height())
+        self.assertTrue(player.cover.isVisible())
+        self.assertTrue(player.rating_area.isVisible())
+        self.assertTrue(wizard._player_cells[0].isEnabled())
         self.assertGreater(player.rating_area.verticalScrollBar().maximum(), 0)
         wizard._player_cells[0].setText("8.5")
         self.assertEqual(wizard._cells[0][0].text(), "8.5")
@@ -159,35 +163,40 @@ class ListeningModeTest(unittest.TestCase):
         self.assertEqual(player.title_label.text(), "Второй трек")
         self.assertEqual(player.artist_label.text(), "Другой исполнитель")
         self.assertEqual(player._text_reveal._progress, 0.0)
-        self.assertFalse(player._rating_panel.isVisible())
+        self.assertTrue(player._rating_panel.isVisible())
+        self.assertEqual(wizard._player_cells[0].text(), "")
         QTest.qWait(650)
         self.assertEqual(player._text_reveal._progress, 1.0)
+        self.assertEqual(player._rating_reveal._progress, 1.0)
         self.assertTrue(player.cover.isVisible())
         self.assertEqual(player.cover.mapTo(player, QPoint()), cover)
         wizard._close_player()
         self.assertFalse(player._cursor_timer.isActive())
 
-    def test_ratings_restore_idle_controls(self) -> None:
-        _, player = self.open_player(position=40_000)
+    def test_ratings_remain_editable_at_the_end_of_the_track(self) -> None:
+        wizard, player = self.open_player(position=40_000)
         with patch("app.ui.pages.listen_and_rate.QCursor") as cursor:
             cursor.pos.return_value = player._cursor
             player._last_activity = monotonic() - 5.1
             player._check_idle()
-            self.assertTrue(wait_for(lambda: not player.pause_button.isVisible()))
-            self.assertFalse(player.rating_area.isVisible())
+            self.assertTrue(wait_for(lambda: not player.rating_area.isVisible()))
 
-            near_end = MediaSnapshot("Первый трек", "Исполнитель", 84_000, 90_000, True, True)
-            player._observe(near_end)
+            # Progress alone keeps the controls hidden. The new pause status wakes them.
+            player._observe(MediaSnapshot("Первый трек", "Исполнитель", 84_000, 90_000, True, True))
+            self.assertTrue(player._idle)
+            player._observe(MediaSnapshot("Первый трек", "Исполнитель", 87_000, 90_000, False, True))
+            self.assertEqual(player._phase, "gate")
             self.assertFalse(player._idle)
-            self.assertTrue(player.rating_area.isVisible())
-            self.assertEqual(player._rating_reveal._progress, 0.0)
-            woke_at = player._last_activity
             self.assertTrue(wait_for(lambda: player._idle_opacity == 1.0))
-            self.assertTrue(player.pause_button.isVisible())
-            player._observe(near_end)
-            self.assertEqual(player._last_activity, woke_at)
-            self.assertTrue(wait_for(lambda: not player.cover.isVisible()))
-            self.assertTrue(player.rating_area.isVisible())
+
+        player._on_media_result(player._generation, "tail", None, True, "")
+        self.assertEqual(player._phase, "tail")
+        self.assertTrue(player.cover.isVisible())
+        self.assertTrue(player.rating_area.isVisible())
+        field = wizard._player_cells[0]
+        self.assertTrue(field.isEnabled())
+        QTest.keyClicks(field, "8.5")
+        self.assertEqual(wizard._cells[0][0].text(), "8.5")
 
     def test_next_track_reuses_client(self) -> None:
         wizard, player = self.open_player(position=40_000)

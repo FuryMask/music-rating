@@ -795,7 +795,8 @@ check("статус сверху, а широкая шкала внизу над
       and player.progress.parentWidget().geometry().bottom() < player.pause_button.mapTo(player, QPoint()).y())
 check("альбому без источника можно указать ссылку",
       player.isVisible() and player.album_link.isVisible() and not wizard.steps.isVisible())
-check("поля скрыты до конца трека", not player.rating_area.isVisible())
+check("оценка доступна с первого трека, даже пока запрашивается ссылка",
+      player.rating_area.isVisible() and player.rating_area.isEnabled())
 
 def media(position, second=False, playing=True, can_seek=True):
     return MediaSnapshot(
@@ -904,9 +905,9 @@ check("клик в конец шкалы ограничивается точко
 player._on_media_result(player._generation, "seek", None, False, "")
 check("отказ перемотки возвращает реальную позицию, не закрывая плеер",
       player.progress.value() == 111_000 and player._phase == "playing")
-check("за 9 секунд оценки скрыты", not player.rating_area.isVisible())
+check("оценку можно ввести до автоматической паузы",
+      player.rating_area.isVisible() and player.rating_area.isEnabled())
 player._observe(media(113_000))
-check("за 7 секунд появились оценки", player.rating_area.isVisible())
 wizard._player_cells[0].setText("8.5")
 check("оценка из плеера попала в таблицу",
       wizard._values[0][0] == 8.5 and wizard._cells[0][0].text() == "8.5")
@@ -947,9 +948,9 @@ player._observe(media(117_000, playing=False))
 check("устаревшая позиция не сбрасывает запрошенную перемотку",
       player.progress.value() == 60_000 and player._phase == "gate")
 player._observe(media(60_000, playing=False))
-check("перемотка назад снимает автопаузу, скрывает поля и сохраняет оценку",
+check("перемотка назад снимает автопаузу и сохраняет редактируемую оценку",
       player._phase == "playing" and player.pause_button.isEnabled()
-      and not player.rating_area.isVisible() and wizard._player_cells[0].text() == "8.5")
+      and player.rating_area.isVisible() and wizard._player_cells[0].text() == "8.5")
 player._observe(media(117_000, playing=False))
 win.showMinimized()
 QTest.qWait(40)
@@ -969,13 +970,13 @@ player._on_media_result(player._generation, "poll", media(117_000, playing=False
 check("Play запрашивает воспроизведение финала", calls[-1] == "tail")
 player._on_media_result(player._generation, "tail", None, True, "")
 player._observe(media(118_000))
-check("финальные секунды сохраняют оценки на экране без новой паузы",
+check("в финальные секунды можно изменить оценку без новой паузы",
       player._index == 0 and calls[-1] == "tail" and player.rating_area.isVisible()
-      and not player.rating_area.isEnabled())
+      and player.rating_area.isEnabled())
 player._observe(media(50, second=True))
-check("при смене трека обновились данные, поля снова скрыты",
+check("при смене трека поля сразу показывают оценки нового трека",
       player._index == 1 and player.title_label.text() == queue[1].title
-      and not player.rating_area.isVisible())
+      and player.rating_area.isVisible() and wizard._player_cells[0].text() == "")
 check("при смене трека текст проявляется заново, время не переносится",
       player._text_animation.state() == motion.QAbstractAnimation.State.Running
       and player._text_reveal._progress == 0.0
