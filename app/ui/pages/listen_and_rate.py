@@ -32,7 +32,7 @@ from app.services.yandex_playback import (
     YandexDesktopSession, launch_yandex_desktop, match_album_tracks, yandex_executable_paths,
 )
 from app.store import STORE
-from app.theme import saved_visualizer
+from app.theme import save_auto_pause, saved_auto_pause, saved_transition_seconds, saved_visualizer
 from app.ui.widgets.audio_waves import AudioWaves
 from app.ui.widgets.cover_view import CoverView
 from app.ui.widgets.glass import line_icon
@@ -42,7 +42,6 @@ from app.ui.widgets.player_status import PlayerStatus
 from app.ui.widgets.task_progress import TaskProgressBar
 from app.ui.widgets.track_lyrics import TrackLyricsPanel
 
-PAUSE_MS = 3000
 START_TIMEOUT = 8
 AUTOPLAY_GRACE = 0.9
 TRACK_CHANGE_GRACE = 0.8
@@ -407,6 +406,17 @@ class ListenAndRatePage(QWidget):
         self.next_button.clicked.connect(self._skip_track)
         controls.addWidget(self.pause_button)
         controls.addWidget(self.next_button)
+        controls.addSpacing(4)
+        self.auto_pause_button = HoverButton(parent=footer, outline_radius=17)
+        self.auto_pause_button.setObjectName("listenAutoPause")
+        self.auto_pause_button.setCheckable(True)
+        self.auto_pause_button.setFixedSize(34, 34)
+        self.auto_pause_button.setIconSize(QSize(20, 20))
+        self.auto_pause_button.setAccessibleName("Автопауза перед концом трека")
+        self.auto_pause_button.setChecked(saved_auto_pause())
+        self.auto_pause_button.toggled.connect(self._toggle_auto_pause)
+        controls.addWidget(self.auto_pause_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.set_transition_seconds(saved_transition_seconds())
         self._add_idle_widget(footer)
         root.addWidget(footer)
 
@@ -710,8 +720,35 @@ class ListenAndRatePage(QWidget):
             self.elapsed_time.setText(_format_time(shown))
         self.total_time.setText(_format_time(duration) if duration > 0 else "—:—")
 
+    def _toggle_auto_pause(self, enabled: bool) -> None:
+        save_auto_pause(enabled)
+        self.set_transition_seconds(self._transition_seconds)
+
+    def set_transition_seconds(self, seconds: int) -> None:
+        self._transition_seconds = seconds
+        enabled = self.auto_pause_button.isChecked()
+        self._pause_ms = seconds * 1000 if enabled else 0
+        self.auto_pause_button.setIcon(line_icon("auto-pause" if enabled else "auto-pause-off"))
+        if not seconds:
+            hint = "Переход — 0 с. Чтобы трек останавливался, укажите от 1 до 10 с в настройках."
+        elif enabled:
+            hint = f"Автопауза за {seconds} с до конца трека. Нажмите, чтобы выключить."
+        else:
+            hint = f"Включить автопаузу за {seconds} с до конца трека"
+        self.auto_pause_button.setToolTip(hint)
+        self.auto_pause_button.setAccessibleDescription(hint)
+        if self._phase in ("gate", "confirm_gate") and (
+                not self._pause_ms or self._duration_ms - self._position_ms > self._pause_ms):
+            # Снять ограничение, не запуская уже остановленную музыку без нажатия Play.
+            self._phase = "playing"
+            self._set_pause_enabled(True)
+            self.status.setText("Воспроизведение приостановлено" if not self._playing else "")
+        if self._queued_seek is not None:
+            self._queued_seek = self._seek_limit(self._queued_seek)
+        self._sync_seek_control()
+
     def _seek_limit(self, position: int) -> int:
-        return min(position, max(0, self._duration_ms - PAUSE_MS))
+        return min(position, max(0, self._duration_ms - self._pause_ms))
 
     def _preview_seek(self, position: int) -> None:
         target = self._seek_limit(position)
@@ -722,13 +759,15 @@ class ListenAndRatePage(QWidget):
 
     def _sync_seek_control(self) -> None:
         enabled = (
-            self._can_seek and self._duration_ms > PAUSE_MS
+            self._can_seek and self._duration_ms > self._pause_ms
             and self._phase in ("playing", "gate")
             and self._seek_target is None and self._queued_seek is None
         )
         self.progress.setEnabled(enabled)
         if enabled:
-            hint = "Нажмите или перетащите ползунок. Чтобы дослушать трек после оценки, нажмите Play."
+            hint = "Нажмите или перетащите ползунок."
+            if self._pause_ms:
+                hint += " Чтобы дослушать трек после оценки, нажмите Play."
         elif self._phase == "tail":
             hint = "Перемотка недоступна во время финальных секунд."
         elif self._matched and not self._can_seek:
@@ -807,6 +846,7 @@ class ListenAndRatePage(QWidget):
         self.status.setText("")
         self._set_wave_error("")
         self._waves.setVisible(saved_visualizer() == "wave")
+        self.set_transition_seconds(saved_transition_seconds())
         self._album = album
         self._autoplay_album = album.title
         self._queue = []
@@ -899,6 +939,7 @@ class ListenAndRatePage(QWidget):
         self._waves.set_playing(False)
         self._reset_seek()
         self._index = index
+        self._record_activity()
         track = self._album.tracks[index]
         self.counter.setText(f"{self._app_name} · {index + 1} / {len(self._album.tracks)}")
         self._text_animation.stop()
@@ -1056,6 +1097,9 @@ class ListenAndRatePage(QWidget):
             return
         if generation != self._generation or action == "cleanup":
             return
+        if action == "gate" and self._phase not in ("gate", "confirm_gate"):
+            # Пользователь выключил автопаузу, пока Windows обрабатывала запрос.
+            return
         if action in ("previous", "skip"):
             self._autoplay_at = monotonic() + (AUTOPLAY_GRACE if accepted and not error else 0)
             return
@@ -1085,10 +1129,10 @@ class ListenAndRatePage(QWidget):
                 self._deadline = monotonic() + 1.5
             if action == "tail":
                 self._phase = "tail"
-                self._deadline = monotonic() + 8
                 self.status.setText("Дослушиваем трек…")
-            if action == "play" and self._phase == "tail":
-                self._deadline = monotonic() + 8
+            if action in ("tail", "play") and self._phase == "tail":
+                remaining = max(0, self._duration_ms - self._position_ms)
+                self._deadline = monotonic() + remaining / 1000 + 5
             self._dispatch_seek()
             self._sync_seek_control()
             return
@@ -1105,7 +1149,15 @@ class ListenAndRatePage(QWidget):
         now = monotonic()
         if snapshot is None or not track.matches(snapshot):
             self._waves.set_playing(False)
-            if self._phase == "tail" and snapshot is not None:
+            # Между двумя опросами клиент может уже включить следующий трек.
+            if (self._phase == "playing" and snapshot is not None
+                    and self._index + 1 < len(self._queue)
+                    and self._queue[self._index + 1].matches(snapshot)):
+                self._advance(snapshot)
+            elif (self._phase == "playing" and not self._pause_ms and self._playing
+                  and self._duration_ms > 0 and self._duration_ms - self._position_ms <= 1000):
+                self._advance(snapshot)
+            elif self._phase == "tail" and snapshot is not None:
                 self._advance(snapshot)
             elif self._phase in ("waiting", "tail"):
                 if now >= self._deadline:
@@ -1144,7 +1196,7 @@ class ListenAndRatePage(QWidget):
             if abs(position - target) <= SEEK_TOLERANCE_MS:
                 self._seek_target = None
                 self._seek_notice_until = 0.0
-                if self._phase == "gate" and target < duration - PAUSE_MS:
+                if self._phase == "gate" and target < duration - self._pause_ms:
                     self._phase = "playing"
             elif now >= self._seek_deadline:
                 self._seek_failed()
@@ -1195,7 +1247,10 @@ class ListenAndRatePage(QWidget):
         if duration <= 0 or (snapshot.duration_ms <= 0 and position <= 0):
             self.status.setText("Клиент пока не передаёт позицию воспроизведения.")
             return
-        if remaining <= PAUSE_MS:
+        if not self._pause_ms and remaining <= 0:
+            self._advance(snapshot)
+            return
+        if self._pause_ms and remaining <= self._pause_ms:
             self._set_pause_enabled(False)
             if self._queued_seek is not None:
                 return
@@ -1281,7 +1336,8 @@ class ListenAndRatePage(QWidget):
             return
         from_index = self._index
         self._show_track(from_index + 1)
-        if self._queue[self._index].matches(snapshot) and snapshot.playing and snapshot.position_ms < 10_000:
+        if (snapshot is not None and self._queue[self._index].matches(snapshot)
+                and snapshot.playing and snapshot.position_ms < 10_000):
             self._phase = "playing"
             self._observe(snapshot)
         else:

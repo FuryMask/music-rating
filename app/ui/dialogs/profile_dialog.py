@@ -7,6 +7,7 @@ from PySide6.QtCore import (
     QEasingCurve,
     QParallelAnimationGroup,
     QPropertyAnimation,
+    QRegularExpression,
     QPoint,
     Qt,
     Signal,
@@ -16,6 +17,7 @@ from PySide6.QtGui import (
     QPainter,
     QPixmap,
     QKeySequence,
+    QRegularExpressionValidator,
     QShortcut,
 )
 from PySide6.QtWidgets import (
@@ -35,7 +37,8 @@ from PySide6.QtWidgets import (
 from app.services.cloud_library import CloudSession
 from app.store import STORE
 from app.theme import (
-    THEMES, TEXT_MUTED, VISUALIZERS, apply_theme, save_visualizer, saved_theme, saved_visualizer,
+    THEMES, TEXT_MUTED, VISUALIZERS, apply_theme, save_transition_seconds, save_visualizer,
+    saved_theme, saved_transition_seconds, saved_visualizer,
 )
 from app.ui.dialogs.exit_confirm_dialog import (
     _make_blurred,
@@ -100,6 +103,7 @@ class ProfileOverlay(QWidget):
     display_name_requested = Signal(str)
     avatar_requested = Signal(str)
     recap_requested = Signal(int)
+    transition_changed = Signal(int)
     db_imported = Signal()      # база импортирована — обновить все экраны
 
     def __init__(self, parent: QWidget) -> None:
@@ -326,6 +330,26 @@ class ProfileOverlay(QWidget):
             lambda index: save_visualizer(self.visualizer_select.itemData(index))
         )
 
+        transition_row = QHBoxLayout()
+        transition_label = QLabel("Переход:", tab)
+        transition_label.setMinimumWidth(visualizer_label.sizeHint().width())
+        self.transition_input = QLineEdit(str(saved_transition_seconds()), tab)
+        self.transition_input.setFixedWidth(64)
+        self.transition_input.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.transition_input.setValidator(QRegularExpressionValidator(
+            QRegularExpression(r"(?:[0-9]|10)?"), self.transition_input
+        ))
+        self.transition_input.setAccessibleName("Переход, секунд до конца трека")
+        self.transition_input.setToolTip("От 0 до 10 секунд. При 0 трек звучит до конца без автопаузы.")
+        self.transition_input.textEdited.connect(self._save_transition)
+        self.transition_input.editingFinished.connect(self._restore_transition)
+        transition_label.setBuddy(self.transition_input)
+        transition_row.addWidget(transition_label)
+        transition_row.addWidget(self.transition_input)
+        transition_row.addWidget(QLabel("с до конца трека", tab))
+        transition_row.addStretch(1)
+        v.addLayout(transition_row)
+
         self.btn_export_db = HoverButton("Экспортировать БД", tab)
         self.btn_export_db.setObjectName("ghostButton")
         self.btn_export_db.setToolTip(
@@ -353,6 +377,16 @@ class ProfileOverlay(QWidget):
 
         v.addStretch(1)
         return tab
+
+    def _save_transition(self, text: str) -> None:
+        if text:
+            seconds = int(text)
+            save_transition_seconds(seconds)
+            self.transition_changed.emit(seconds)
+
+    def _restore_transition(self) -> None:
+        if not self.transition_input.text():
+            self.transition_input.setText(str(saved_transition_seconds()))
 
     def _change_theme(self, name: str) -> None:
         app = QApplication.instance()

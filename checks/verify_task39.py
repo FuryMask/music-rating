@@ -831,6 +831,7 @@ check("плеер показывает прошедшее и полное вре
 generation = player._generation
 player.minimize_button.click()
 mini = wizard._mini_player
+check("мини-плеер увеличен до 128 × 128", mini.width() == mini.height() == 128)
 transition = wizard._mini_transition
 check("сворачивание сначала анимирует переход к обложке",
       transition.isVisible() and not mini.isVisible())
@@ -981,6 +982,8 @@ check("при смене трека текст проявляется занов
       player._text_animation.state() == motion.QAbstractAnimation.State.Running
       and player._text_reveal._progress == 0.0
       and player.elapsed_time.text() == "0:00" and player.total_time.text() == "2:00")
+check("на втором треке видно поле единственного участника",
+      wait_until(lambda: not wizard._player_cells[0].visibleRegion().isEmpty()))
 player._observe(media(117_000, second=True, playing=False))
 wizard._player_cells[0].setText("9")
 player._on_media_result(player._generation, "tail", None, True, "")
