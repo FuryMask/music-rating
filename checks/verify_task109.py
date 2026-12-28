@@ -10,7 +10,8 @@ from urllib.error import URLError
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QEnterEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton, QScrollArea
 
@@ -34,16 +35,33 @@ class NotesServer:
     def __init__(self, user):
         self.user = user
         self.rows = []
+        self.reactions = []
         self.offline = False
 
     def open(self, request, timeout):
         if self.offline:
             raise URLError("offline")
         url = urlsplit(request.full_url)
-        assert url.path == "/rest/v1/music_rating_track_notes"
         assert request.get_header("Authorization") == "Bearer test"
         query = parse_qs(url.query)
         method = request.get_method()
+        if url.path == "/rest/v1/music_rating_note_reactions":
+            if method == "POST":
+                data = json.loads(request.data)
+                assert set(data) == {"note_id", "kind"}
+                self.reactions.append(dict(data, user_id=self.user))
+                return io.BytesIO()
+            rows = [r for r in self.reactions if query["note_id"] == ["eq." + r["note_id"]]]
+            if method == "DELETE":
+                assert query["user_id"] == [f"eq.{self.user}"]
+                for row in rows:
+                    if row["user_id"] == self.user and query["kind"] == ["eq." + row["kind"]]:
+                        self.reactions.remove(row)
+                return io.BytesIO()
+            assert method == "GET"
+            offset = int(query["offset"][0])
+            return io.BytesIO(json.dumps(rows[offset:offset+100]).encode())
+        assert url.path == "/rest/v1/music_rating_track_notes"
         if method == "GET":
             rows = [r for r in self.rows if query["album_id"] == ["eq." + r["album_id"]]
                     and query["track_key"] == ["eq." + r["track_key"]]]
@@ -268,6 +286,144 @@ class TrackNotesTest(unittest.TestCase):
             self.assertLessEqual(button.x() - page.lbl_title.geometry().right(), 12)
             self.assertTrue(button.parentWidget().rect().contains(button.geometry()))
             self.assertEqual(page.btn_rate.width(), page.btn_rate.sizeHint().width())
+
+    def _open_markers(self):
+        key = shared_track_key(self.album, 0)
+        other = str(uuid4())
+        for i, seconds in enumerate((0, 30, 30, 31, 120)):
+            self.server.rows.append(dict(
+                id=str(uuid4()), author_id=other, author_name="Илья", revision=1,
+                album_id=key[0], track_key=key[1], position_s=seconds,
+                body="Очень длинный комментарий " * 65 if i == 2 else f"Момент {i}",
+                created_at="2026-01-01",
+            ))
+        self.server.reactions.append(dict(note_id=self.server.rows[1]["id"], user_id=other, kind="heart"))
+        self.win.open_rate_album(self.album)
+        rate = self.win._rate_overlay
+        rate.go_to_step(1)
+        rate._open_player("spotify")
+        player = rate._player
+        player._update_timeline(5000, 120000)
+        markers = player.markers
+        for _ in range(120):
+            if markers.dots:
+                break
+            QTest.qWait(15)
+        self.assertEqual(len(markers.dots), 3)
+        self.addCleanup(rate._close_player)
+        return player, markers
+
+    def test_hover_click_react_and_remove(self):
+        player, markers = self._open_markers()
+        self.assertFalse(player.progress.isEnabled())
+        start, dot, end = markers.dots
+        self.assertEqual(start.x(), player.progress.x())
+        self.assertEqual(end.geometry().right(), player.progress.geometry().right())
+        self.assertLess(dot.geometry().bottom(), player.progress.geometry().center().y())
+        self.assertEqual(len(dot.notes), 3)
+        # У платформы offscreen глобальный курсор общий для всех тестовых окон.
+        def enter(widget):
+            point = widget.rect().center()
+            self.assertIs(player.childAt(widget.mapTo(player, point)), widget)
+            QApplication.sendEvent(widget, QEnterEvent(
+                QPointF(point), QPointF(widget.mapTo(self.win, point)), QPointF(widget.mapToGlobal(point))
+            ))
+
+        enter(dot)
+        QTest.qWait(180)
+        self.assertTrue(markers.isVisible())
+        self.assertEqual(markers.author.text(), "Илья")
+        self.assertEqual(markers.time.text(), "0:30")
+        self.assertEqual(markers.body.toPlainText(), "Момент 1")
+        self.assertFalse(markers.buttons["heart"].isVisible())
+        QApplication.sendEvent(dot, QEvent(QEvent.Type.Leave))
+        enter(markers.body.viewport())
+        pt = markers.rect().center()
+        QApplication.sendEvent(markers, QEnterEvent(
+            QPointF(pt), QPointF(markers.mapTo(self.win, pt)), QPointF(markers.mapToGlobal(pt))
+        ))
+        QTest.qWait(320)
+        self.assertTrue(markers.isVisible())
+        QTest.mouseClick(markers.body.viewport(), Qt.MouseButton.LeftButton)
+        self.wait()
+        heart = markers.buttons["heart"]
+        self.assertTrue(heart.isVisible())
+        self.assertTrue(heart.text().endswith("1"))
+        self.assertFalse(heart.isChecked())
+        for kind, button in markers.buttons.items():
+            QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+            self.wait()
+            self.assertTrue(button.isChecked(), kind)
+        self.assertTrue(heart.text().endswith("2"))
+        self.assertEqual(len(self.server.reactions), 5)
+        heart.click()
+        self.wait()
+        self.assertFalse(heart.isChecked())
+        self.assertTrue(heart.text().endswith("1"))
+        self.assertEqual(player.progress.value(), 5000)
+        markers.next.click()
+        self.assertEqual(markers.number.text(), "2/3")
+        QTest.qWait(50)
+        self.assertGreater(markers.body.verticalScrollBar().maximum(), 0)
+        markers.next.click()
+        self.assertEqual(markers.time.text(), "0:31")
+        self.assertFalse(heart.isVisible())
+        markers.prev.click()
+        markers.prev.click()
+        dot.click()
+        self.wait()
+        self.assertTrue(markers.buttons["fire"].isChecked())
+        self.win._rate_overlay._handle_escape()
+        self.assertFalse(markers.isVisible())
+        self.assertTrue(player.isVisible())
+
+    def test_marker_refresh_and_stale_responses(self):
+        player, markers = self._open_markers()
+        original = list(markers._notes)
+        request = markers._generation
+        player.notes_button.click()
+        self.wait()
+        self.buttons("Новая заметка")[0].click()
+        self.dialog.time_input.setText("1:00")
+        self.dialog.editor.setPlainText("Дополнение")
+        self.dialog.save_button.click()
+        self.wait()
+        self.assertEqual(len(markers.dots), 4)
+        self.buttons("Изменить")[0].click()
+        self.dialog.time_input.setText("1:04")
+        self.dialog.save_button.click()
+        self.wait()
+        self.assertEqual(markers.dots[2].notes[0].position_s, 64)
+        self.buttons("Удалить")[0].click()
+        self.buttons("Удалить")[0].click()
+        self.wait()
+        self.dialog.reject()
+        self.assertEqual(len(markers.dots), 3)
+        markers.dots[1].click()
+        self.wait()
+        self.server.offline = True
+        markers.buttons["fire"].click()
+        self.wait()
+        self.assertIn("VPN", markers.hint.text())
+        self.assertEqual(len(self.server.reactions), 1)
+        self.server.offline = False
+        markers.dots[1].click()
+        player._show_track(2)  # Одноимённая песня, но другой ключ.
+        player._update_timeline(0, 120000)
+        self.wait()
+        markers._loaded(request, original)
+        self.assertFalse(markers.dots)
+        self.assertFalse(markers.isVisible())
+        player._show_track(0)
+        player._update_timeline(0, 120000)
+        markers._changed(shared_track_key(self.album, 0), original)
+        self.assertEqual(len(markers.dots), 3)
+        markers.dots[0].click()
+        self.wait()
+        self.account._session = None
+        self.account.session_changed.emit(None)
+        self.assertFalse(markers.dots)
+        self.assertFalse(markers.isVisible())
 
     def test_conflicts_and_validation(self):
         api = TrackNotes(self.account._cloud, self.account.catalog_session())

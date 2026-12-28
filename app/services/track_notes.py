@@ -9,6 +9,8 @@ from app.services.cloud_library import CloudError, CloudLibrary, CloudSession
 MAX_BODY = 2000
 MAX_TIME = 86399
 _PATH = "/rest/v1/music_rating_track_notes"
+_REACTION_PATH = "/rest/v1/music_rating_note_reactions"
+REACTIONS = {"heart": "❤️", "laugh": "😂", "fire": "🔥", "skull": "💀"}
 
 
 @dataclass(frozen=True)
@@ -65,6 +67,39 @@ class TrackNotes:
             notes.extend(TrackNote.from_record(row) for row in rows)
             if len(rows) < 100:
                 return notes
+
+    def reactions(self, note: TrackNote) -> dict[str, set[str]]:
+        result = {kind: set() for kind in REACTIONS}
+        path = (f"{_REACTION_PATH}?note_id=eq.{note.id}&select=user_id,kind"
+                "&order=user_id.asc,kind.asc")
+        offset = 0
+        while True:
+            rows = self.cloud._request(f"{path}&limit=100&offset={offset}", session=self.session)
+            if not isinstance(rows, list):
+                raise CloudError("Не удалось загрузить реакции.")
+            for row in rows:
+                if isinstance(row, dict) and row.get("kind") in result and row.get("user_id"):
+                    result[row["kind"]].add(row["user_id"])
+            if len(rows) < 100:
+                return result
+            offset += len(rows)
+
+    def set_reaction(self, note: TrackNote, kind: str, active: bool) -> None:
+        if kind not in REACTIONS:
+            raise CloudError("Неизвестная реакция.")
+        if not active:
+            query = urlencode({"note_id": f"eq.{note.id}", "user_id": f"eq.{self.session.user_id}",
+                               "kind": f"eq.{kind}"})
+            self.cloud._request(f"{_REACTION_PATH}?{query}", method="DELETE", session=self.session)
+            return
+        try:
+            self.cloud._request(_REACTION_PATH, method="POST", session=self.session,
+                                body={"note_id": note.id, "kind": kind})
+        except CloudError as error:
+            if error.code == "23503":
+                raise CloudError("Эта заметка уже удалена.") from None
+            if error.code != "23505":  # Повторный клик с другого устройства уже учтён.
+                raise
 
     def save(self, key: tuple[str, str], note_id: str, original: TrackNote | None,
              position: int, body: str) -> TrackNote:

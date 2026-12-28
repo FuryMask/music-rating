@@ -32,12 +32,16 @@ from app.services.yandex_playback import (
     YandexDesktopSession, launch_yandex_desktop, match_album_tracks, yandex_executable_paths,
 )
 from app.store import STORE
-from app.theme import save_auto_pause, saved_auto_pause, saved_transition_seconds, saved_visualizer
+from app.theme import (
+    save_auto_pause, saved_auto_pause, saved_dynamic_background, saved_transition_seconds, saved_visualizer,
+)
+from app.ui.widgets.album_background import AlbumBackground
 from app.ui.widgets.audio_waves import AudioWaves
 from app.ui.widgets.cover_view import CoverView
 from app.ui.widgets.glass import line_icon
 from app.ui.widgets.hoverable import HoverButton
 from app.ui.widgets.motion import SmoothScrollArea, reduced_motion
+from app.ui.widgets.note_markers import NoteMarkers
 from app.ui.widgets.player_status import PlayerStatus
 from app.ui.widgets.task_progress import TaskProgressBar
 from app.ui.widgets.track_lyrics import TrackLyricsPanel
@@ -179,7 +183,7 @@ class ListenAndRatePage(QWidget):
     _media_result = Signal(int, str, object, bool, str)
     _autoplay_result = Signal(int, object, bool)
 
-    def __init__(self, parent: QWidget) -> None:
+    def __init__(self, parent: QWidget, *, notes_dialog=None) -> None:
         super().__init__(parent)
         self.setObjectName("listenPage")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -232,6 +236,7 @@ class ListenAndRatePage(QWidget):
         self._poll.timeout.connect(self._poll_player)
         self._media_result.connect(self._on_media_result, Qt.ConnectionType.QueuedConnection)
         self._autoplay_result.connect(self._on_autoplay_result, Qt.ConnectionType.QueuedConnection)
+        self._background = AlbumBackground(self)
         self._waves = AudioWaves(self)
         self._waves.hide()
         self._cursor_timer = QTimer(self, interval=80)
@@ -239,6 +244,7 @@ class ListenAndRatePage(QWidget):
         self._idle_animation = self._animation(IDLE_FADE_MS, self._apply_idle_opacity)
         self._idle_animation.finished.connect(self._finish_idle_fade)
         self._build()
+        self.markers = NoteMarkers(self, self.progress, notes_dialog)
         self.hide()
 
     def _animation(self, duration: int, apply) -> QVariantAnimation:
@@ -428,7 +434,7 @@ class ListenAndRatePage(QWidget):
         timeline = QWidget(self)
         timeline.setFixedWidth(TIMELINE_WIDTH)
         layout = QVBoxLayout(timeline)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(0, 5, 0, 0)
         layout.setSpacing(4)
         self.progress = _PlaybackSlider(Qt.Orientation.Horizontal, timeline)
         self.progress.setObjectName("listenProgress")
@@ -456,8 +462,16 @@ class ListenAndRatePage(QWidget):
         self._update_timeline(0, 0)
         return timeline
 
+    def _sync_background(self) -> None:
+        if not saved_dynamic_background():
+            self._background.hide()
+        elif self._background.isHidden():
+            self._background.set_cover(self.cover.photo_sample(32), self._album.cover_color)
+
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        if self._index >= 0:  # Настройки могли измениться, пока плеер был свёрнут.
+            self._sync_background()
         self._idle = False
         self._apply_idle_opacity(1.0)
         self._finish_idle_fade()
@@ -467,9 +481,11 @@ class ListenAndRatePage(QWidget):
         self._last_activity = monotonic()
         QApplication.instance().installEventFilter(self)
         self._cursor_timer.start()
+        self.markers.resume()
 
     def hideEvent(self, event) -> None:
         self._cursor_timer.stop()
+        self.markers.dismiss()
         self._idle_animation.stop()
         self._cover_hovered = False
         self.lyrics_button.hide()
@@ -479,6 +495,8 @@ class ListenAndRatePage(QWidget):
 
     def eventFilter(self, obj, event) -> bool:
         kind = event.type()
+        if kind == QEvent.Type.MouseButtonPress and isinstance(obj, QWidget):
+            self.markers.outside_press(obj)
         if obj is self._cover_row and kind == QEvent.Type.Resize:
             self._layout_cover_row()
         elif obj is self.cover and kind in (QEvent.Type.Enter, QEvent.Type.Leave, QEvent.Type.Hide):
@@ -503,7 +521,7 @@ class ListenAndRatePage(QWidget):
 
     def _check_idle(self) -> None:
         cursor = QCursor.pos()
-        if cursor != self._cursor:
+        if cursor != self._cursor or self.markers.isVisible():
             self._cursor = cursor
             self._record_activity()
         elif not self._idle and monotonic() - self._last_activity >= IDLE_SECONDS:
@@ -707,6 +725,8 @@ class ListenAndRatePage(QWidget):
         position = max(0, min(position, duration) if duration > 0 else position)
         duration_changed = duration != self._duration_ms
         self._duration_ms, self._position_ms = duration, position
+        if duration_changed:
+            self.markers.set_duration(duration)
         if self._lyrics_open:
             if duration_changed:
                 self._refresh_lyrics()
@@ -854,6 +874,7 @@ class ListenAndRatePage(QWidget):
         path = STORE.resolve(album.cover_path)
         if path is not None:
             self.cover.set_photo(QPixmap(str(path)))
+        self._sync_background()
         self._show_track(0)
         source, _, album_id = album.source_id.partition(":")
         valid_id = album_id.isascii() and (
@@ -939,6 +960,7 @@ class ListenAndRatePage(QWidget):
         self._waves.set_playing(False)
         self._reset_seek()
         self._index = index
+        self.markers.set_track(self._album, index)
         self._record_activity()
         track = self._album.tracks[index]
         self.counter.setText(f"{self._app_name} · {index + 1} / {len(self._album.tracks)}")
@@ -1360,6 +1382,7 @@ class ListenAndRatePage(QWidget):
         self.next_button.setEnabled(bool(self._queue))
 
     def stop(self) -> None:
+        self._background.hide()
         self._fullscreen_after_restore = False
         self.load_progress.hide()
         self._release_foreground_guard()
@@ -1386,9 +1409,12 @@ class ListenAndRatePage(QWidget):
             if not self._call("cleanup", track):
                 self._cleanup = track, self._backend
         self._index = -1
+        self.markers.set_track()
         self._phase = "idle"
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        self._background.setGeometry(self.rect())
         self._waves.setGeometry(self.rect())
         self._waves.lower()
+        self._background.lower()

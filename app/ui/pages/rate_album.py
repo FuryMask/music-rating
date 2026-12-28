@@ -156,8 +156,9 @@ class RateAlbumOverlay(QWidget):
     notes_requested = Signal(object, int, int, int)
     album_rated = Signal(object)  # Album — «Готово» сохранил оценки
 
-    def __init__(self, parent: QWidget) -> None:
+    def __init__(self, parent: QWidget, *, notes_dialog=None) -> None:
         super().__init__(parent)
+        self._notes_dialog = notes_dialog
         self.setObjectName("rateOverlay")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._album: Album | None = None
@@ -876,7 +877,7 @@ class RateAlbumOverlay(QWidget):
         if self.steps.currentIndex() != 1 or not self._album or not self._album.tracks:
             return
         if self._player is None:
-            self._player = ListenAndRatePage(self._surface)
+            self._player = ListenAndRatePage(self._surface, notes_dialog=self._notes_dialog)
             self._surface.addWidget(self._player)
             self._player.closed.connect(self._close_player)
             self._player.completed.connect(self._player_completed)
@@ -1081,7 +1082,9 @@ class RateAlbumOverlay(QWidget):
             self._exit_overlay.close_overlay()
             return
         if self._surface.currentWidget() is self._player:
-            if self.window().isFullScreen():
+            if self._player.markers.isVisible():
+                self._player.markers.dismiss()
+            elif self.window().isFullScreen():
                 self._player.restore_windowed()
             else:
                 self._close_player()

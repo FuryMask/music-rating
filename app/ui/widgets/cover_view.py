@@ -26,6 +26,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QImage,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -87,6 +88,14 @@ class CoverView(QWidget):
 
     def has_photo(self) -> bool:
         return self._photo_square is not None
+
+    def photo_sample(self, size: int) -> QImage:
+        """Миниатюра видимой части фото без кнопок и обводки."""
+        if self._photo_square is None:
+            return QImage()
+        return self._photo_square.scaled(
+            size, size, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation
+        ).toImage()
 
     # --- Геометрия ---
     def sizeHint(self) -> QSize:

@@ -673,7 +673,7 @@ class MainWindow(QMainWindow):
             return
         self.search_panel.hide()
         if self._rate_overlay is None:
-            self._rate_overlay = RateAlbumOverlay(self)
+            self._rate_overlay = RateAlbumOverlay(self, notes_dialog=self._track_notes)
             self._rate_overlay.album_rated.connect(self._on_album_rated)
             self._rate_overlay.notes_requested.connect(self._track_notes.open_track)
         if self._rate_overlay.resume_listening():

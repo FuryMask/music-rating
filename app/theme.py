@@ -59,6 +59,14 @@ def save_visualizer(mode: str) -> None:
         _appearance_settings().setValue("appearance/visualizer", mode)
 
 
+def saved_dynamic_background() -> bool:
+    return _appearance_settings().value("appearance/dynamicBackground", False, type=bool)
+
+
+def save_dynamic_background(enabled: bool) -> None:
+    _appearance_settings().setValue("appearance/dynamicBackground", enabled)
+
+
 def saved_transition_seconds() -> int:
     try:
         seconds = int(_appearance_settings().value("playback/transitionSeconds", 3))
@@ -219,6 +227,38 @@ QLabel {{
 #trackLyricsNearby, #trackLyricsStatus {{ color: {TEXT_MUTED}; font-size: 14px; }}
 #trackLyricsCurrent {{ color: {TEXT}; font-size: 17px; font-weight: 700; }}
 #listenRatings, #listenRatings QWidget {{ background: transparent; }}
+#noteMarker {{
+    background-color: {ACCENT};
+    border: 2px solid {BG_MAIN};
+    border-radius: 6px;
+    padding: 0;
+}}
+#noteMarker:hover, #noteMarker:focus {{ background-color: {TEXT}; border-color: {ACCENT_BORDER}; }}
+#notePopup {{
+    background: {BG_CARD};
+    border: 1px solid {ACCENT_BORDER};
+    border-radius: 16px;
+}}
+#notePopup QTextEdit, #notePopup QTextEdit QWidget {{ background: transparent; border: none; padding: 0; }}
+#markerTime {{ color: {ACCENT}; font-weight: 700; padding-right: 4px; }}
+#markerAuthor {{ font-weight: 600; }}
+#markerHint {{ color: {TEXT_MUTED}; font-size: 11px; }}
+#markerControl {{
+    color: {TEXT_MUTED};
+    font-size: 17px;
+    padding: 0;
+    background: transparent;
+    border-radius: 8px;
+}}
+#noteReaction {{
+    background: {BG_INPUT};
+    border: 1px solid {BORDER};
+    border-radius: 10px;
+    font-size: 15px;
+    padding: 0;
+}}
+#markerControl:hover, #noteReaction:hover {{ background: {BG_HOVER}; color: {TEXT}; }}
+#noteReaction:checked {{ background: {ACCENT_SOFT}; border-color: {ACCENT_BORDER}; }}
 #listenProgress {{
     min-height: 18px;
     max-height: 18px;

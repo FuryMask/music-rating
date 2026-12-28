@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
     QButtonGroup,
     QFileDialog,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -37,7 +38,8 @@ from PySide6.QtWidgets import (
 from app.services.cloud_library import CloudSession
 from app.store import STORE
 from app.theme import (
-    THEMES, TEXT_MUTED, VISUALIZERS, apply_theme, save_transition_seconds, save_visualizer,
+    THEMES, TEXT_MUTED, VISUALIZERS, apply_theme, save_dynamic_background,
+    save_transition_seconds, save_visualizer, saved_dynamic_background,
     saved_theme, saved_transition_seconds, saved_visualizer,
 )
 from app.ui.dialogs.exit_confirm_dialog import (
@@ -296,43 +298,39 @@ class ProfileOverlay(QWidget):
         v.setContentsMargins(0, 8, 0, 0)
         v.setSpacing(10)
 
-        theme_row = QHBoxLayout()
-        theme_label = QLabel("Тема:", tab)
+        fields = QGridLayout()
+        fields.setVerticalSpacing(10)
+        fields.setColumnStretch(2, 1)
+        v.addLayout(fields)
+
+        def add_selector(row: int, title: str, combo: DarkComboBox) -> None:
+            label = QLabel(title, tab)
+            label.setBuddy(combo)
+            combo.setMinimumWidth(150)
+            fields.addWidget(label, row, 0)
+            fields.addWidget(combo, row, 1)
+
         self.theme_select = DarkComboBox(tab)
         self.theme_select.setAccessibleName("Тема приложения")
         self.theme_select.addItems(THEMES)
         self.theme_select.setCurrentText(
             QApplication.instance().property("musicRatingTheme") or saved_theme()
         )
-        self.theme_select.setMinimumWidth(150)
-        theme_label.setBuddy(self.theme_select)
-        theme_row.addWidget(theme_label)
-        theme_row.addWidget(self.theme_select)
-        theme_row.addStretch(1)
-        v.addLayout(theme_row)
+        add_selector(0, "Тема:", self.theme_select)
         self.theme_select.currentTextChanged.connect(self._change_theme)
 
-        visualizer_row = QHBoxLayout()
-        visualizer_label = QLabel("Визуализатор:", tab)
-        theme_label.setMinimumWidth(visualizer_label.sizeHint().width())
         self.visualizer_select = DarkComboBox(tab)
         self.visualizer_select.setAccessibleName("Визуализатор плеера")
         for mode, label in VISUALIZERS.items():
             self.visualizer_select.addItem(label, mode)
         self.visualizer_select.setCurrentIndex(self.visualizer_select.findData(saved_visualizer()))
-        self.visualizer_select.setMinimumWidth(150)
-        visualizer_label.setBuddy(self.visualizer_select)
-        visualizer_row.addWidget(visualizer_label)
-        visualizer_row.addWidget(self.visualizer_select)
-        visualizer_row.addStretch(1)
-        v.addLayout(visualizer_row)
+        add_selector(1, "Визуализатор:", self.visualizer_select)
         self.visualizer_select.currentIndexChanged.connect(
             lambda index: save_visualizer(self.visualizer_select.itemData(index))
         )
 
         transition_row = QHBoxLayout()
         transition_label = QLabel("Переход:", tab)
-        transition_label.setMinimumWidth(visualizer_label.sizeHint().width())
         self.transition_input = QLineEdit(str(saved_transition_seconds()), tab)
         self.transition_input.setFixedWidth(64)
         self.transition_input.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -344,11 +342,22 @@ class ProfileOverlay(QWidget):
         self.transition_input.textEdited.connect(self._save_transition)
         self.transition_input.editingFinished.connect(self._restore_transition)
         transition_label.setBuddy(self.transition_input)
-        transition_row.addWidget(transition_label)
+        fields.addWidget(transition_label, 2, 0)
         transition_row.addWidget(self.transition_input)
         transition_row.addWidget(QLabel("с до конца трека", tab))
         transition_row.addStretch(1)
-        v.addLayout(transition_row)
+        fields.addLayout(transition_row, 2, 1, 1, 2)
+
+        self.background_select = DarkComboBox(tab)
+        self.background_select.setAccessibleName("Динамический фон плеера")
+        self.background_select.setToolTip("Плавное движение цветов обложки на фоне плеера.")
+        self.background_select.addItem("Выключено", False)
+        self.background_select.addItem("Включено", True)
+        self.background_select.setCurrentIndex(int(saved_dynamic_background()))
+        add_selector(3, "Динамический фон:", self.background_select)
+        self.background_select.currentIndexChanged.connect(
+            lambda index: save_dynamic_background(self.background_select.itemData(index))
+        )
 
         self.btn_export_db = HoverButton("Экспортировать БД", tab)
         self.btn_export_db.setObjectName("ghostButton")
