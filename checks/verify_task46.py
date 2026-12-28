@@ -10,7 +10,7 @@ from unittest.mock import patch
 from uuid import UUID
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, QThreadPool, Qt
-from PySide6.QtGui import QColor, QEnterEvent, QKeyEvent
+from PySide6.QtGui import QColor, QEnterEvent, QImage, QKeyEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -107,6 +107,70 @@ class ListeningModeTest(unittest.TestCase):
         combo.setCurrentIndex(1)
         wizard._open_player()
         self.assertTrue(player._waves.isVisible())
+
+    def test_dynamic_background_settings_and_miniplayer(self) -> None:
+        combo = ProfileOverlay(self.window).background_select
+        self.assertFalse(combo.currentData())
+        theme.save_visualizer("off")
+        wizard, player = self.open_player(position=5000)
+        background = player._background
+        self.assertTrue(background.isHidden())
+        self.assertFalse(background._timer.isActive())
+
+        with patch.dict(os.environ, {"MUSICRATING_REDUCED_MOTION": "1"}):
+            wizard._minimize_player()
+        combo.setCurrentIndex(1)
+        self.assertTrue(ProfileOverlay(self.window).background_select.currentData())
+        self.assertTrue(wizard.resume_listening())
+        self.assertTrue(background.isVisible())
+        self.assertTrue(background._timer.isActive())
+        self.assertTrue(player._waves.isHidden())
+        self.assertFalse(player.cover.has_photo())
+        self.assertEqual(background.geometry(), player.rect())
+        self.assertTrue(wait_for(lambda: not wizard._mini_transition.isVisible()))
+        first = background.grab().toImage()
+        self.assertTrue(wait_for(lambda: background.grab().toImage() != first))
+        player._set_idle(True)
+        self.assertTrue(background.isVisible())
+
+        with patch.dict(os.environ, {"MUSICRATING_REDUCED_MOTION": "1"}):
+            wizard._minimize_player()
+            self.assertFalse(background._timer.isActive())
+            combo.setCurrentIndex(0)
+            self.assertTrue(wizard.resume_listening())
+        self.assertTrue(background.isHidden())
+        self.assertFalse(theme.saved_dynamic_background())
+
+    def test_cover_colors_and_wave_in_reduced_motion(self) -> None:
+        theme.save_dynamic_background(True)
+        with tempfile.TemporaryDirectory() as folder, patch.dict(
+            os.environ, {"MUSICRATING_REDUCED_MOTION": "1"}
+        ):
+            path = Path(folder) / "cover.png"
+            cover = QImage(32, 32, QImage.Format.Format_RGB32)
+            cover.fill(QColor("red"))
+            for y in range(32):
+                for x in range(20, 32):
+                    cover.setPixelColor(x, y, QColor("blue"))
+            cover.setPixelColor(0, 0, QColor("lime"))
+            self.assertTrue(cover.save(str(path)))
+            with patch("app.ui.pages.listen_and_rate.STORE.resolve", return_value=path):
+                wizard, player = self.open_player(provider="spotify")
+            background = player._background
+            self.assertTrue(background.isVisible())
+            self.assertFalse(background._timer.isActive())
+            self.assertEqual(len(background._colors), 2)
+            image = player.grab().toImage()
+            left, right = image.pixelColor(120, 230), image.pixelColor(900, 320)
+            self.assertGreater(left.red(), left.blue() * 2)
+            self.assertGreater(right.blue(), right.red() * 2)
+            player._waves._levels = (1.0,) * BANDS
+            self.assertNotEqual(player.grab().toImage().pixelColor(320, 500), image.pixelColor(320, 500))
+            wizard._close_player()
+            self.assertTrue(background.isHidden())
+            wizard._open_player()
+            self.assertFalse(player.cover.has_photo())
+            self.assertEqual(len(background._colors), 1)
 
     def test_transition_field_and_ten_second_pause(self) -> None:
         profile = ProfileOverlay(self.window)

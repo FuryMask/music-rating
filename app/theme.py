@@ -59,6 +59,14 @@ def save_visualizer(mode: str) -> None:
         _appearance_settings().setValue("appearance/visualizer", mode)
 
 
+def saved_dynamic_background() -> bool:
+    return _appearance_settings().value("appearance/dynamicBackground", False, type=bool)
+
+
+def save_dynamic_background(enabled: bool) -> None:
+    _appearance_settings().setValue("appearance/dynamicBackground", enabled)
+
+
 def saved_transition_seconds() -> int:
     try:
         seconds = int(_appearance_settings().value("playback/transitionSeconds", 3))

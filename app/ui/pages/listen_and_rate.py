@@ -32,7 +32,10 @@ from app.services.yandex_playback import (
     YandexDesktopSession, launch_yandex_desktop, match_album_tracks, yandex_executable_paths,
 )
 from app.store import STORE
-from app.theme import save_auto_pause, saved_auto_pause, saved_transition_seconds, saved_visualizer
+from app.theme import (
+    save_auto_pause, saved_auto_pause, saved_dynamic_background, saved_transition_seconds, saved_visualizer,
+)
+from app.ui.widgets.album_background import AlbumBackground
 from app.ui.widgets.audio_waves import AudioWaves
 from app.ui.widgets.cover_view import CoverView
 from app.ui.widgets.glass import line_icon
@@ -233,6 +236,7 @@ class ListenAndRatePage(QWidget):
         self._poll.timeout.connect(self._poll_player)
         self._media_result.connect(self._on_media_result, Qt.ConnectionType.QueuedConnection)
         self._autoplay_result.connect(self._on_autoplay_result, Qt.ConnectionType.QueuedConnection)
+        self._background = AlbumBackground(self)
         self._waves = AudioWaves(self)
         self._waves.hide()
         self._cursor_timer = QTimer(self, interval=80)
@@ -458,8 +462,16 @@ class ListenAndRatePage(QWidget):
         self._update_timeline(0, 0)
         return timeline
 
+    def _sync_background(self) -> None:
+        if not saved_dynamic_background():
+            self._background.hide()
+        elif self._background.isHidden():
+            self._background.set_cover(self.cover.photo_sample(32), self._album.cover_color)
+
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        if self._index >= 0:  # Настройки могли измениться, пока плеер был свёрнут.
+            self._sync_background()
         self._idle = False
         self._apply_idle_opacity(1.0)
         self._finish_idle_fade()
@@ -862,6 +874,7 @@ class ListenAndRatePage(QWidget):
         path = STORE.resolve(album.cover_path)
         if path is not None:
             self.cover.set_photo(QPixmap(str(path)))
+        self._sync_background()
         self._show_track(0)
         source, _, album_id = album.source_id.partition(":")
         valid_id = album_id.isascii() and (
@@ -1369,6 +1382,7 @@ class ListenAndRatePage(QWidget):
         self.next_button.setEnabled(bool(self._queue))
 
     def stop(self) -> None:
+        self._background.hide()
         self._fullscreen_after_restore = False
         self.load_progress.hide()
         self._release_foreground_guard()
@@ -1400,5 +1414,7 @@ class ListenAndRatePage(QWidget):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        self._background.setGeometry(self.rect())
         self._waves.setGeometry(self.rect())
         self._waves.lower()
+        self._background.lower()
