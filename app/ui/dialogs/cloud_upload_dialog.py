@@ -2,7 +2,7 @@
 
 import json
 import sqlite3
-from time import monotonic
+from time import monotonic, time
 from uuid import UUID
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QRegularExpression, QSettings, QThreadPool, QTimer, Qt, Signal
@@ -642,6 +642,16 @@ class CloudUploadDialog(QDialog):
             self.avatar_finished.emit("")
 
         self._run("Сохраняем аватар…", save, saved, on_error=self.avatar_finished.emit)
+
+    def notes_reader(self) -> TrackNotes | None:
+        """Для фонового чтения без блокировки диалога и параллельного обновления токена."""
+        session = self._session
+        if session is None:
+            return None
+        if not session.access_token or (session.expires_at and session.expires_at <= time() + 30):
+            self.poll()
+            return None
+        return TrackNotes(self._cloud, session)
 
     def run_notes(self, user_id: str, action, done, failed) -> None:
         """Общий с синхронизацией доступ к обновлению сеанса Supabase."""

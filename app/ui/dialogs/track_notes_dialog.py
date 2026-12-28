@@ -2,7 +2,7 @@
 
 from uuid import uuid4
 
-from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QProgressBar,
@@ -34,6 +34,8 @@ def _button(layout, text, action, style="ghostButton"):
 
 
 class TrackNotesDialog(QDialog):
+    notes_changed = Signal(object, object)
+
     def __init__(self, parent, account) -> None:
         super().__init__(parent, Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -191,6 +193,7 @@ class TrackNotesDialog(QDialog):
 
     def _loaded(self, notes) -> None:
         self._notes = notes
+        self.notes_changed.emit(self._key, self._notes)
         if not notes and not self._read_only:
             self._edit()
         else:
@@ -323,10 +326,12 @@ class TrackNotesDialog(QDialog):
 
     def _deleted(self, removed: TrackNote) -> None:
         self._notes = [n for n in self._notes if n.id != removed.id]
+        self.notes_changed.emit(self._key, self._notes)
         self._list()
 
     def _saved(self, saved: TrackNote) -> None:
         self._notes = [n for n in self._notes if n.id != saved.id] + [saved]
         self._notes.sort(key=lambda n: (n.position_s, n.created_at, n.id))
+        self.notes_changed.emit(self._key, self._notes)
         self._list()
         self._message("Заметка сохранена в облаке.")
