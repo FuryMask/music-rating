@@ -4,9 +4,6 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QEasingCurve,
-    QParallelAnimationGroup,
-    QPropertyAnimation,
     QRegularExpression,
     QPoint,
     Qt,
@@ -22,13 +19,13 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
-    QGraphicsOpacityEffect,
     QButtonGroup,
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMainWindow,
     QMenu,
     QStackedWidget,
     QVBoxLayout,
@@ -38,16 +35,14 @@ from PySide6.QtWidgets import (
 from app.services.cloud_library import CloudSession
 from app.store import STORE
 from app.theme import (
-    THEMES, TEXT_MUTED, VISUALIZERS, apply_theme, save_dynamic_background,
+    THEMES, VISUALIZERS, apply_theme, save_dynamic_background,
     save_transition_seconds, save_visualizer, saved_dynamic_background,
     saved_theme, saved_transition_seconds, saved_visualizer,
 )
-from app.ui.dialogs.exit_confirm_dialog import (
-    _make_blurred,
-    RISE_MS,
-)
+from app.ui.dialogs.exit_confirm_dialog import _make_blurred
 from app.ui.widgets.combo_box import DarkComboBox
 from app.ui.widgets.glass import line_icon
+from app.ui.dialogs.dialog_card import DialogCard
 from app.ui.widgets.hoverable import HoverButton
 from app.ui.widgets.toast import KIND_ERROR, KIND_SUCCESS, notify
 from app.ui.widgets.user_avatar import UserAvatar, prepare_user_avatar
@@ -117,16 +112,8 @@ class ProfileOverlay(QWidget):
         self._avatar_data = ""
         self._recap_years: tuple[int, ...] = ()
         self._recap_menu: QMenu | None = None
-        self._animation: QParallelAnimationGroup | None = None
 
-        self.card = QWidget(self)
-        self.card.setObjectName("dialogCard")
-        self.card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.card.setFixedSize(*PROFILE_CARD_SIZE)
-
-        self._fx = QGraphicsOpacityEffect(self.card)
-        self._fx.setOpacity(1.0)
-        self.card.setGraphicsEffect(self._fx)
+        self.card = DialogCard(self, PROFILE_CARD_SIZE)
 
         card_v = QVBoxLayout(self.card)
         card_v.setContentsMargins(28, 24, 28, 24)
@@ -175,6 +162,9 @@ class ProfileOverlay(QWidget):
 
         # --- Содержимое вкладок ---
         self.tab_content = QStackedWidget(page)
+        self.tab_content.currentChanged.connect(
+            lambda _: self.card.reveal_content(self.tab_content)
+        )
         self.tab_content.addWidget(self._make_tab_home())      # TAB_HOME
         self.tab_content.addWidget(self._make_tab_account())   # TAB_ACCOUNT
         self.tab_content.addWidget(self._make_tab_settings())  # TAB_SETTINGS
@@ -403,10 +393,11 @@ class ProfileOverlay(QWidget):
         if not self.isVisible():
             return
         window = self.parentWidget()
-        self.hide()
-        self._bg = _make_blurred(window.grab())
-        self.show()
-        self.raise_()
+        # Центральная область не содержит оверлей. Обновляем снимок без
+        # скрытия профиля, чтобы смена темы не запускала вход заново.
+        if isinstance(window, QMainWindow) and window.centralWidget() is not None:
+            self._bg = _make_blurred(window.centralWidget().grab())
+            self.update()
         self.theme_select.setFocus()
 
     def _make_tab_stats(self) -> QWidget:
@@ -521,9 +512,11 @@ class ProfileOverlay(QWidget):
         self._refresh_profile()
         notify(self, "База импортирована", KIND_SUCCESS)
         self.db_imported.emit()
+
     def _select_tab(self, index: int) -> None:
         self.tab_buttons[index].setChecked(True)
         self.tab_content.setCurrentIndex(index)
+
     def _refresh_profile(self) -> None:
         """Наполнить карточку данными текущего пользователя."""
         account = self._account
@@ -602,45 +595,10 @@ class ProfileOverlay(QWidget):
         self.show()
         self.raise_()
 
-        target = QPoint(
-            (self.width() - PROFILE_CARD_SIZE[0]) // 2,
-            (self.height() - PROFILE_CARD_SIZE[1]) // 2,
-        )
-        self._stop_animation()
-        self._fx.setOpacity(0.0)
-        self.card.move(target.x(), self.height() + 8)
-
-        pos_anim = QPropertyAnimation(self.card, b"pos", self.card)
-        pos_anim.setDuration(RISE_MS)
-        pos_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        pos_anim.setStartValue(self.card.pos())
-        pos_anim.setEndValue(target)
-        fade_anim = QPropertyAnimation(self._fx, b"opacity", self.card)
-        fade_anim.setDuration(RISE_MS)
-        fade_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        fade_anim.setStartValue(0.0)
-        fade_anim.setEndValue(1.0)
-        group = QParallelAnimationGroup(self.card)
-        group.addAnimation(pos_anim)
-        group.addAnimation(fade_anim)
-
-        self.card.show()
-        self._animation = group
-        group.finished.connect(self._stop_animation)
-        group.start()
-
-    def _stop_animation(self) -> None:
-        if self._animation is not None:
-            group, self._animation = self._animation, None
-            group.stop()
-            group.deleteLater()
-
     def close_overlay(self) -> None:
         if self._recap_menu is not None:
             self._recap_menu.close()
-        self._stop_animation()
         self._bg = None
-        self.card.hide()
         self.hide()
 
     def handle_escape(self) -> None:
@@ -660,11 +618,7 @@ class ProfileOverlay(QWidget):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         if self.isVisible():
-            self._stop_animation()
-            self.card.move(
-                (self.width() - PROFILE_CARD_SIZE[0]) // 2,
-                (self.height() - PROFILE_CARD_SIZE[1]) // 2,
-            )
-            self._fx.setOpacity(1.0)
+            self.card.recenter()
+
     def mousePressEvent(self, event) -> None:
         event.accept()

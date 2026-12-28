@@ -432,7 +432,8 @@ QLineEdit#searchInput:disabled {{
 /* ---------- Кнопки сайдбара ---------- */
 #plusButton,
 #profileButton,
-#cloudUploadButton {{
+#cloudUploadButton,
+#newsButton {{
     background-color: {BG_INPUT};
     border: 1px solid {BORDER};
     border-radius: 13px;
@@ -440,7 +441,8 @@ QLineEdit#searchInput:disabled {{
 
 #plusButton:hover,
 #profileButton:hover,
-#cloudUploadButton:hover {{
+#cloudUploadButton:hover,
+#newsButton:hover {{
     background-color: {BG_HOVER};
     border-color: {FOCUS};
 }}
@@ -696,8 +698,8 @@ QLabel#listTitle {{
    карточки — скруглённые панели поверх него. */
 #dialogCard {{
     background: qlineargradient(x1:0, y1:0, x2:0.8, y2:1,
-        stop:0 rgba(48, 64, 95, 247), stop:1 rgba(26, 35, 56, 246));
-    border: 1px solid rgba(190, 218, 255, 114);
+        stop:0 #30405f, stop:1 #1a2338);
+    border: 1px solid #687c99;
     border-radius: 23px;
 }}
 
@@ -851,18 +853,34 @@ QLabel#listTitle {{
     background: {BG_HOVER};
     border-color: {ACCENT_BORDER};
 }}
-#dialogCard #notesHeading {{
+#dialogCard #newsVersion {{
+    color: {ACCENT};
+    font-size: 15px;
+    font-weight: 700;
+}}
+#newsMore {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    padding: 6px 12px;
+    color: {ACCENT};
+}}
+#newsMore:hover, #newsMore:focus {{
+    background: {BG_HOVER};
+    border-color: {FOCUS};
+}}
+#dialogCard #newsHeading, #dialogCard #notesHeading {{
     font-size: 19px;
     font-weight: 700;
     color: {TEXT};
 }}
-#dialogCard #noteEditor, #dialogCard #trackNote {{
+#dialogCard #newsEntry, #dialogCard #noteEditor, #dialogCard #trackNote {{
     background: {BG_INPUT};
     color: {TEXT};
     border: 1px solid {BORDER};
     border-radius: 12px;
 }}
-#dialogCard #noteText {{ background: transparent; color: {TEXT}; border: none; padding: 0; }}
+#dialogCard #newsBody, #dialogCard #noteText {{ background: transparent; color: {TEXT}; border: none; padding: 0; }}
 #dialogCard #noteEditor {{ padding: 9px; }}
 #dialogCard #noteEditor:focus {{ border-color: {ACCENT_BORDER}; }}
 #dialogCard #noteAuthor {{ font-weight: 600; }}
@@ -1465,7 +1483,7 @@ QMenu::separator {{
 #plusButton:hover {{ background: #586caa; }}
 #primaryButton:focus, #ghostButton:focus, #rateNowButton:focus,
 #backButton:focus, #plusButton:focus,
-#profileButton:focus, #cloudUploadButton:focus {{
+#profileButton:focus, #cloudUploadButton:focus, #newsButton:focus {{
     border: 1px solid #e1edff;
 }}
 """

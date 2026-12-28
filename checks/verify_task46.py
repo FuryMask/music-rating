@@ -465,6 +465,90 @@ class ListeningModeTest(unittest.TestCase):
             self.assertEqual(player._phase, "playing")
             launch.assert_not_called()
 
+    def test_player_transport_shortcuts(self) -> None:
+        _, player = self.open_player(position=40_000)
+        player._set_link_visible(False)
+        player._show_track(0)
+        player._observe(MediaSnapshot("Первый трек", "Исполнитель", 40_000, 90_000, True, True))
+        player.setFocus()
+        with patch.object(player, "_call", return_value=True) as media:
+            player._set_idle(True)
+            QTest.keyClick(player, Qt.Key.Key_Space)
+            self.assertFalse(player._idle)
+            media.assert_called_once_with("pause")
+            player._observe(MediaSnapshot("Первый трек", "Исполнитель", 40_000, 90_000, False, True))
+            QTest.keyClick(player, Qt.Key.Key_Space)
+            media.assert_called_with("play")
+            QTest.keyClick(player, Qt.Key.Key_Right)
+            media.assert_called_with("seek", seek_ms=45_000)
+            player._observe(MediaSnapshot("Первый трек", "Исполнитель", 45_000, 90_000, True, True))
+            QTest.keyClick(player, Qt.Key.Key_Left)
+            media.assert_called_with("seek", seek_ms=40_000)
+            # Сначала клиент подтверждает предыдущую перемотку, затем трек идёт дальше.
+            player._observe(MediaSnapshot("Первый трек", "Исполнитель", 40_000, 90_000, True, True))
+            player._observe(MediaSnapshot("Первый трек", "Исполнитель", 85_000, 90_000, True, True))
+            QTest.keyClick(player, Qt.Key.Key_Right)
+            media.assert_called_with("seek", seek_ms=87_000)
+        with patch.object(player, "_request_track") as change:
+            QTest.keyClick(player, Qt.Key.Key_Left, Qt.KeyboardModifier.ShiftModifier)
+            repeat = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Right,
+                               Qt.KeyboardModifier.ShiftModifier, "", True)
+            QApplication.sendEvent(player, repeat)
+            change.assert_not_called()
+            QTest.keyClick(player, Qt.Key.Key_Right, Qt.KeyboardModifier.ShiftModifier)
+            change.assert_called_once_with(from_index=0, action="skip")
+            self.assertEqual(player._index, 1)
+            QTest.keyClick(player, Qt.Key.Key_Left, Qt.KeyboardModifier.ShiftModifier)
+            change.assert_called_with(from_index=1, action="previous")
+            self.assertEqual(player._index, 0)
+
+    def test_notes_and_lyrics_keys_in_both_layouts(self) -> None:
+        wizard, player = self.open_player(position=40_000)
+        player._set_link_visible(False)
+        self.window.activateWindow()
+        player.setFocus()
+        self.assertTrue(wait_for(player.hasFocus))
+        requests = []
+        wizard.notes_requested.connect(lambda *args: requests.append(args))
+        QTest.keyClick(player, Qt.Key.Key_N)
+        QApplication.sendEvent(player, QKeyEvent(QEvent.Type.KeyPress, ord("Т"),
+                                                 Qt.KeyboardModifier.NoModifier, "т"))
+        self.assertEqual(requests, [(player._album, 0, 40_000, 90_000)] * 2)
+        with patch.object(player._lyrics_client, "load") as load:
+            QTest.keyClick(player, Qt.Key.Key_L)
+            self.assertTrue(player._lyrics_open)
+            load.assert_called_once()
+            QApplication.sendEvent(player, QKeyEvent(QEvent.Type.KeyPress, ord("Д"),
+                                                     Qt.KeyboardModifier.NoModifier, "д"))
+            self.assertFalse(player._lyrics_open)
+
+    def test_player_shortcuts_leave_inputs_alone(self) -> None:
+        wizard, player = self.open_player()
+        self.window.activateWindow()
+        requests = []
+        wizard.notes_requested.connect(lambda *args: requests.append(args))
+        player.album_link.setFocus()
+        self.assertTrue(wait_for(player.album_link.hasFocus))
+        with patch.object(player, "_call") as media, patch.object(player._lyrics_client, "load") as load:
+            QTest.keyClicks(player.album_link, "n l")
+            self.assertEqual(player.album_link.text(), "n l")
+            cell = wizard._player_cells[0]
+            cell.setFocus()
+            self.assertTrue(wait_for(cell.hasFocus))
+            QTest.keyClicks(cell, "8.5")
+            QTest.keyClick(cell, Qt.Key.Key_Left)
+            self.assertEqual(cell.cursorPosition(), 2)
+            self.assertEqual(wizard._cells[0][0].text(), "8.5")
+            QTest.keyClick(cell, Qt.Key.Key_N)
+            QTest.keyClick(cell, Qt.Key.Key_L)
+            player.setFocus()
+            QTest.keyClick(player, Qt.Key.Key_N, Qt.KeyboardModifier.ControlModifier)
+            QTest.keyClick(player, Qt.Key.Key_L, Qt.KeyboardModifier.AltModifier)
+            self.assertEqual(requests, [])
+            self.assertEqual(player._index, 0)
+            media.assert_not_called()
+            load.assert_not_called()
+
     def test_fullscreen_button_and_exit_restore_window(self) -> None:
         self.window.setGeometry(47, 63, 921, 618)
         wizard, player = self.open_player(position=40_000)

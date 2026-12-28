@@ -8,6 +8,7 @@ from app.theme import themed_color
 
 
 _ICONS = {
+    "news": "M5 5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8h2m0-3v13M9 7h6M9 11h6M9 15h3",
     "update": "M20 10a8 8 0 0 0-14-4L4 8m0-5v5h5M4 14a8 8 0 0 0 14 4l2-2m0 5v-5h-5",
     "home": "M3 10l9-7 9 7M6 9v11h12V9m-8 11v-6h4v6",
     "recent": "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm0 4v5l4 2",

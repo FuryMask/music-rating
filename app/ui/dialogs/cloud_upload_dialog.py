@@ -25,7 +25,7 @@ from app.ui.dialogs.exit_confirm_dialog import _make_blurred
 from app.ui.widgets.glass import line_icon
 from app.services.track_notes import TrackNotes
 from app.ui.widgets.hoverable import HoverButton
-from app.ui.widgets.motion import fade_in
+from app.ui.dialogs.dialog_card import DialogCard
 from app.ui.widgets.task_progress import TaskProgressBar
 
 _SESSION_KEY = "CloudSession/current"
@@ -76,10 +76,8 @@ class CloudUploadDialog(QDialog):
 
         shell = QVBoxLayout(self)
         shell.setContentsMargins(0, 0, 0, 0)
-        self.card = QWidget(self)
-        self.card.setObjectName("dialogCard")
+        self.card = DialogCard(self)
         self.card.setFixedWidth(510)
-        self.card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         shell.addWidget(self.card, 0, Qt.AlignmentFlag.AlignCenter)
         layout = QVBoxLayout(self.card)
         layout.setContentsMargins(24, 22, 24, 22)
@@ -263,6 +261,7 @@ class CloudUploadDialog(QDialog):
             child.setSizePolicy(QSizePolicy.Policy.Preferred, policy)
         self.pages.setCurrentWidget(page)
         self.card.updateGeometry()
+        self.card.reveal_content(self.confirm_title, page)
 
     def _show_sign_in(self) -> None:
         self.password_visibility.setChecked(False)
@@ -292,19 +291,27 @@ class CloudUploadDialog(QDialog):
         if self.isVisible():
             return
         self._auth_only = False
+        self._show_confirm()
+        self._open_prepared(blur_background)
+
+    def _open_prepared(self, blur_background: bool) -> None:
+        # Начальная страница должна определить высоту карточки до первого кадра.
         self._background = _make_blurred(self.parentWidget().grab()) if blur_background else None
         self._fit_parent()
         super().open()
+        # При быстром повторном открытии Qt ещё хранит размер прошлого шага.
+        self.layout().activate()
 
     def open_sign_in(self) -> None:
         if self.isVisible():
             return
-        self.open()
+        self.password.clear()
         self._auth_only = True
         self._compare_after_sign_in = False
         self._action = "connect"
         self.confirm_title.setText("Вход в Music Rating")
         self._show_sign_in()
+        self._open_prepared(blur_background=True)
 
     def _back_from_sign_in(self) -> None:
         if self._auth_only:
@@ -321,10 +328,8 @@ class CloudUploadDialog(QDialog):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        self._show_confirm()
         self._fit_parent()
         QTimer.singleShot(0, self._refit_if_visible)
-        fade_in(self.card, 180)
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
@@ -748,8 +753,9 @@ class CloudUploadDialog(QDialog):
             self.open_sign_in()
             self._compare_after_sign_in = True
             return
-        self.open(blur_background=False)
+        self._auth_only = False
         self._start_comparison()
+        self._open_prepared(blur_background=False)
 
     def _show_comparison(self, title: str, *, close: bool = False, retry: bool = False,
                          different: bool = False) -> None:

@@ -2,7 +2,7 @@
 
 По ТЗ: после открытия мастера с заполненными данными вылезает ещё
 одно окно (по стилю — как при создании треков: блюр-фон мастера +
-подъём карточки из низа с проявлением), где написано:
+плавное появление на месте) с предупреждением об ошибках.
 
     Внимание!                                   (жёлтым цветом)
     Автоматическая загрузка может допускать ошибки, настоятельно
@@ -14,30 +14,20 @@
 (порядок обрабатывает create_album._handle_escape).
 """
 
-from PySide6.QtCore import (
-    QEasingCurve,
-    QParallelAnimationGroup,
-    QPropertyAnimation,
-    QPoint,
-    Qt,
-    Signal,
-)
+from PySide6.QtCore import Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QVBoxLayout,
     QWidget,
 )
 
+from app.ui.dialogs.dialog_card import DialogCard
 from app.ui.widgets.hoverable import HoverButton
 from app.ui.dialogs.exit_confirm_dialog import _make_blurred
 
 CARD_SIZE = (440, 230)
-RISE_MS = 320
-BLUR_RADIUS = 26
-
 
 
 class AutofillWarningOverlay(QWidget):
@@ -50,14 +40,7 @@ class AutofillWarningOverlay(QWidget):
         self.setObjectName("warningOverlay")
         self._bg: QPixmap | None = None
 
-        self.card = QWidget(self)
-        self.card.setObjectName("dialogCard")
-        self.card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.card.setFixedSize(*CARD_SIZE)
-
-        self._fx = QGraphicsOpacityEffect(self.card)
-        self._fx.setOpacity(1.0)
-        self.card.setGraphicsEffect(self._fx)
+        self.card = DialogCard(self, CARD_SIZE)
 
         v = QVBoxLayout(self.card)
         v.setContentsMargins(24, 22, 24, 22)
@@ -99,34 +82,9 @@ class AutofillWarningOverlay(QWidget):
 
         self.show()
         self.raise_()
-
-        target = QPoint(
-            (self.width() - CARD_SIZE[0]) // 2,
-            (self.height() - CARD_SIZE[1]) // 2,
-        )
-        self._fx.setOpacity(0.0)
-        self.card.move(target.x(), self.height() + 8)
-
-        pos_anim = QPropertyAnimation(self.card, b"pos", self.card)
-        pos_anim.setDuration(RISE_MS)
-        pos_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        pos_anim.setStartValue(self.card.pos())
-        pos_anim.setEndValue(target)
-        fade_anim = QPropertyAnimation(self._fx, b"opacity", self.card)
-        fade_anim.setDuration(RISE_MS)
-        fade_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        fade_anim.setStartValue(0.0)
-        fade_anim.setEndValue(1.0)
-        group = QParallelAnimationGroup(self.card)
-        group.addAnimation(pos_anim)
-        group.addAnimation(fade_anim)
-
-        self.card.show()
-        group.start(QParallelAnimationGroup.DeletionPolicy.DeleteWhenStopped)
         self.btn_ok.setFocus()
 
     def close_overlay(self) -> None:
-        self.card.hide()
         self.hide()
 
     # --- Отрисовка и геометрия ----------------------------------------------
@@ -142,11 +100,7 @@ class AutofillWarningOverlay(QWidget):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         if self.isVisible():
-            self.card.move(
-                (self.width() - CARD_SIZE[0]) // 2,
-                (self.height() - CARD_SIZE[1]) // 2,
-            )
-            self._fx.setOpacity(1.0)
+            self.card.recenter()
 
     def mousePressEvent(self, event) -> None:
         event.accept()

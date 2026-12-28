@@ -43,6 +43,7 @@ from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
 from app.theme import BG_CARD, BORDER, RATING_GREEN, RATING_RED, TEXT, themed_color
+from app.ui.widgets.motion import configure_fade, reduced_motion
 
 KIND_SUCCESS = "success"
 KIND_ERROR = "error"
@@ -61,9 +62,8 @@ ICON_SIZE = 22         # диаметр кружка иконки
 ICON_GAP = 10          # просвет между иконкой и текстом
 
 TOAST_MS = 3500        # полное время жизни (полоска за это время уходит)
-FADE_IN_MS = 220       # появление: сдвиг сверху + проявление
+STACK_MOVE_MS = 220    # сдвиг прежних уведомлений в стопке
 FADE_OUT_MS = 280      # исчезновение
-SLIDE_IN = 14          # стартовый сдвиг появления сверху, px
 MAX_STACK = 3          # максимум тостов в «колоде»
 OVERLAP = 10           # сколько верха старого тоста накрыто новым
                        # (меньше TEXT_TOP_PAD — иначе «стопка» прячет
@@ -122,20 +122,12 @@ class Toast(QWidget):
         self._life.valueChanged.connect(self._on_life)
         self._life.finished.connect(self.dismiss)
 
-        # Появление: сверху вниз + проявление
         self._appear = QVariantAnimation(self)
-        self._appear.setStartValue(0.0)
-        self._appear.setEndValue(1.0)
-        self._appear.setDuration(FADE_IN_MS)
-        self._appear.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._appear.valueChanged.connect(self._on_appear)
+        configure_fade(self._appear)
+        self._appear.valueChanged.connect(self._set_alpha)
 
-        # Исчезновение
         self._fade = QVariantAnimation(self)
-        self._fade.setStartValue(0.0)
-        self._fade.setEndValue(1.0)
-        self._fade.setDuration(FADE_OUT_MS)
-        self._fade.valueChanged.connect(self._on_fade)
+        self._fade.valueChanged.connect(self._set_alpha)
         self._fade.finished.connect(self._finish_close)
 
         # Плавный переезд при пересборке стопки (точки храним сами:
@@ -143,7 +135,7 @@ class Toast(QWidget):
         self._slide = QVariantAnimation(self)
         self._slide.setStartValue(0.0)
         self._slide.setEndValue(1.0)
-        self._slide.setDuration(FADE_IN_MS)
+        self._slide.setDuration(STACK_MOVE_MS)
         self._slide.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._slide.valueChanged.connect(self._on_slide)
         self._slide_from = QPoint(0, 0)
@@ -154,17 +146,21 @@ class Toast(QWidget):
         return self._closing
 
     def open_at(self, pos: QPoint) -> None:
-        """Показать: цель = pos, старт — чуть выше и прозрачным."""
-        self._target = pos
-        self._slide.stop()
-        self.move(pos.x(), pos.y() - SLIDE_IN)
+        """Проявить новое уведомление сразу на его месте в стопке."""
+        self.jump_to(pos)
+        if reduced_motion():
+            self._alpha = 1.0
+        else:
+            self._appear.start()
         self.show()
         self.raise_()
         self._life.start()
-        self._appear.start()
 
     def move_to(self, pos: QPoint) -> None:
         """Плавно переехать на новую позицию в стопке."""
+        if reduced_motion():
+            self.jump_to(pos)
+            return
         if self.pos() == pos:
             return
         self._target = QPoint(pos)
@@ -188,6 +184,10 @@ class Toast(QWidget):
         self._life.stop()
         self._appear.stop()
         self._slide.stop()
+        if reduced_motion():
+            self._finish_close()
+            return
+        configure_fade(self._fade, start=self._alpha, end=0.0, ms=FADE_OUT_MS)
         self._fade.start()
 
     # --- Анимации ------------------------------------------------------------
@@ -195,16 +195,8 @@ class Toast(QWidget):
         self._progress = 1.0 - t
         self.update()
 
-    def _on_appear(self, t: float) -> None:
+    def _set_alpha(self, t: float) -> None:
         self._alpha = t
-        self.move(
-            self._target.x(),
-            self._target.y() - int(SLIDE_IN * (1.0 - t)),
-        )
-        self.update()
-
-    def _on_fade(self, t: float) -> None:
-        self._alpha = 1.0 - t
         self.update()
 
     def _on_slide(self, t: float) -> None:

@@ -2,12 +2,12 @@
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QVBoxLayout
 
 from app.theme import BG_MAIN, themed_color
 from app.ui.dialogs.exit_confirm_dialog import _make_blurred
 from app.ui.widgets.hoverable import HoverButton
-from app.ui.widgets.motion import fade_in
+from app.ui.dialogs.dialog_card import DialogCard
 
 
 class PlaybackChoiceDialog(QDialog):
@@ -22,9 +22,7 @@ class PlaybackChoiceDialog(QDialog):
 
         shell = QVBoxLayout(self)
         shell.setContentsMargins(0, 0, 0, 0)
-        self.card = QWidget(self)
-        self.card.setObjectName("dialogCard")
-        self.card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.card = DialogCard(self)
         self.card.setFixedWidth(480)
         shell.addWidget(self.card, 0, Qt.AlignmentFlag.AlignCenter)
         layout = QVBoxLayout(self.card)
@@ -72,7 +70,6 @@ class PlaybackChoiceDialog(QDialog):
         self._fit_parent()
         QTimer.singleShot(0, self, self._refit_if_visible)
         self.back_button.setFocus()
-        fade_in(self.card, 180)
 
     def _refit_if_visible(self) -> None:
         if self.isVisible():

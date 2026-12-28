@@ -8,7 +8,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QDir, QObject, QProcess, QProcessEnvironment, QTemporaryDir, QTimer, QUrl, Signal
+from PySide6.QtCore import QDir, QObject, QProcess, QProcessEnvironment, QSettings, QTemporaryDir, QTimer, QUrl, Signal
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
 from app.services.network_feedback import with_vpn_hint
@@ -17,6 +17,54 @@ from app.version import INSTALLER_NAME, RELEASE_REPOSITORY, VERSION
 _LIMIT = 2 * 1024**3
 _RELEASE_API = f"https://api.github.com/repos/{RELEASE_REPOSITORY}/releases/latest"
 _VERSION = re.compile(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}")
+
+
+def _version_key(version: str) -> tuple[int, ...]:
+    return tuple(map(int, version.split(".")))
+
+
+def first_start_after_update(current_version: str = VERSION) -> bool:
+    """Сохранить версию запуска и отличить обновление от первой установки."""
+    settings = QSettings(QSettings.defaultFormat(), QSettings.Scope.UserScope,
+                         "Music Rating", "Music Rating")
+    key = "news/lastVersion"
+    previous = settings.value(key, "", type=str)
+    known = bool(_VERSION.fullmatch(previous))
+    if known and _version_key(previous) >= _version_key(current_version):
+        return False
+    settings.setValue(key, current_version)
+    settings.sync()
+    return known
+
+
+NEWS_DIR = Path(__file__).resolve().parents[1] / "resources" / "news"
+
+
+class ReleaseNews:
+    """Файлы <версия>.txt поставляются с приложением. Читаем только текущую порцию."""
+
+    def __init__(self, current_version: str = VERSION) -> None:
+        current = _version_key(current_version)
+        self._files = sorted(
+            (path for path in NEWS_DIR.glob("*.txt")
+             if _VERSION.fullmatch(path.stem) and _version_key(path.stem) <= current),
+            key=lambda path: _version_key(path.stem),
+        )
+
+    def has_more(self) -> bool:
+        return bool(self._files)
+
+    def next_page(self) -> list[tuple[str, str]]:
+        entries = []
+        while self._files and len(entries) < 3:
+            path = self._files.pop()
+            try:
+                body = path.read_text(encoding="utf-8-sig").strip()
+            except (OSError, UnicodeError):
+                continue
+            if body:
+                entries.append((path.stem, body))
+        return entries
 
 
 @dataclass(frozen=True)
@@ -35,7 +83,7 @@ def find_update(payload: dict, current_version: str = VERSION) -> Release | None
     if not isinstance(tag, str) or not _VERSION.fullmatch(tag.removeprefix("v")):
         return None
     version = tag.removeprefix("v")
-    if tuple(map(int, version.split("."))) <= tuple(map(int, current_version.split("."))):
+    if _version_key(version) <= _version_key(current_version):
         return None
     url = f"https://github.com/{RELEASE_REPOSITORY}/releases/download/{tag}/{INSTALLER_NAME}"
     assets = payload.get("assets")

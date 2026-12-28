@@ -11,9 +11,10 @@ from pathlib import Path
 from threading import Thread
 from unittest.mock import patch
 
-from PySide6.QtCore import QPoint, QSettings, QThreadPool
+from PySide6.QtCore import QPoint, QPointF, QSettings, QThreadPool, Qt
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QSignalSpy, QTest
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QLabel, QTextEdit, QWidget
 
 ROOT = Path(__file__).resolve().parents[1]
 if os.environ.get("MUSICRATING_CHECK_ROOT") != str(ROOT):
@@ -22,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 
 from app import theme
 from app.models import AlbumDraft, TrackDraft
-from app.services.updates import Release, Updates, find_update
+from app.services.updates import Release, ReleaseNews, Updates, find_update, first_start_after_update
 from app.store import DATA_DIR, STORE, MusicStore
 from app.services.cloud_library import CloudSession
 from app.services.windows_credentials import protect_secret
@@ -138,6 +139,102 @@ class ReleaseTest(unittest.TestCase):
                     self.assertIsNone(CloudUploadDialog(parent).catalog_session())
             finally:
                 current._conn.close()
+
+    def test_news_open_once_before_cloud_after_upgrade(self) -> None:
+        settings = QSettings(QSettings.defaultFormat(), QSettings.Scope.UserScope,
+                             "Music Rating", "Music Rating")
+        settings.remove("news/lastVersion")
+        self.addCleanup(settings.remove, "news/lastVersion")
+        self.assertFalse(first_start_after_update("1.0.9"))
+        self.assertTrue(first_start_after_update("1.0.10"))
+        self.assertFalse(first_start_after_update("1.0.10"))
+        self.assertFalse(first_start_after_update("1.0.8"))
+        self.assertFalse(first_start_after_update("1.0.10"))
+        settings.setValue("news/lastVersion", "1.0.0")
+        window = MainWindow()
+        self.addCleanup(window.close)
+        window.show()
+        dialog = window._news_dialog
+        with patch.object(window._cloud_upload, "start_monitoring") as monitor:
+            window.start_cloud()
+            QTest.qWait(20)
+            self.assertTrue(dialog.isVisible())
+            self.assertTrue(window._any_overlay_visible())
+            self.assertFalse(window._cloud_upload.isVisible())
+            monitor.assert_not_called()
+            self.assertEqual(settings.value("news/lastVersion"), VERSION)
+            self.assertFalse(first_start_after_update())
+            window.resize(980, 670)
+            QTest.qWait(30)
+            self.assertEqual(dialog.size(), window.size())
+            self.assertLessEqual((dialog.card.geometry().center() - dialog.rect().center()).manhattanLength(), 2)
+            QTest.keyClick(dialog, Qt.Key.Key_Escape)
+            self.assertFalse(dialog.isVisible())
+            monitor.assert_called_once()
+            window.sidebar.btn_news.click()
+            self.assertTrue(dialog.isVisible())
+            dialog.close_button.click()
+            monitor.assert_called_once()
+
+    def test_news_reads_only_requested_pages_in_version_order(self) -> None:
+        with tempfile.TemporaryDirectory() as folder, patch("app.services.updates.NEWS_DIR", Path(folder)):
+            root = Path(folder)
+            self.assertEqual(ReleaseNews().next_page(), [])
+            for version in ("1.0.3", "1.0.9", "1.0.10", "1.0.11", "1.0.12", "draft"):
+                (root / f"{version}.txt").write_text(version, encoding="utf-8-sig")
+            (root / "1.0.8.txt").write_bytes(bytes([255]))
+            (root / "1.0.4.txt").write_text("   ", encoding="utf-8")
+            news = ReleaseNews("1.0.11")
+            self.assertEqual([v for v, _ in news.next_page()], ["1.0.11", "1.0.10", "1.0.9"])
+            self.assertTrue(news.has_more())
+            (root / "1.0.3.txt").write_text("Прочитано по запросу", encoding="utf-8")
+            self.assertEqual(news.next_page(), [("1.0.3", "Прочитано по запросу")])
+            self.assertFalse(news.has_more())
+
+    def test_news_scroll_and_reopen(self) -> None:
+        with tempfile.TemporaryDirectory() as folder, patch("app.services.updates.NEWS_DIR", Path(folder)):
+            window = MainWindow()
+            self.addCleanup(window.close)
+            window.show()
+            sidebar = window.sidebar
+            self.assertGreater(sidebar.btn_news.x(), sidebar.btn_add.geometry().right())
+            self.assertEqual(sidebar.btn_news.accessibleName(), "Новости")
+            sidebar.btn_news.click()
+            dialog = window._news_dialog
+            feed = dialog.feed
+            self.assertFalse(feed.findChildren(QFrame, "newsEntry"))
+            dialog.reject()
+            for i in range(8):
+                (Path(folder) / f"1.0.{i}.txt").write_text(f"<b>Новость {i}</b>", encoding="utf-8")
+            sidebar.btn_news.click()
+            QTest.qWait(250)
+            def titles():
+                return [label.text() for label in feed.findChildren(QLabel, "newsVersion")]
+
+            self.assertEqual(titles(), ["Версия 1.0.7", "Версия 1.0.6", "Версия 1.0.5"])
+            geometry = dialog.card.geometry()
+            bar = feed.verticalScrollBar()
+            message = feed.findChild(QTextEdit, "newsBody")
+            self.assertEqual(message.toPlainText(), "<b>Новость 7</b>")
+            viewport = message.viewport()
+            pos = viewport.rect().center()
+            event = QWheelEvent(QPointF(pos), QPointF(viewport.mapToGlobal(pos)), QPoint(), QPoint(0, -120),
+                                Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                                Qt.ScrollPhase.ScrollUpdate, False)
+            QApplication.sendEvent(viewport, event)
+            QTest.qWait(260)
+            self.assertEqual(len(titles()), 6)
+            self.assertGreater(bar.maximum(), 0)
+            bar.setValue(bar.maximum())
+            QTest.qWait(50)
+            self.assertEqual(titles(), [f"Версия 1.0.{i}" for i in reversed(range(8))])
+            self.assertEqual(dialog.card.geometry(), geometry)
+            self.assertFalse(feed._more.isVisible())
+            dialog.close_button.click()
+            sidebar.btn_news.click()
+            self.assertEqual(len(titles()), 3)
+            self.assertEqual(feed.verticalScrollBar().value(), 0)
+            dialog.reject()
 
     def test_release_validation(self) -> None:
         tag = "v1.10.0"

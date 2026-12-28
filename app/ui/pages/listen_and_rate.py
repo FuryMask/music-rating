@@ -352,8 +352,8 @@ class ListenAndRatePage(QWidget):
         self.lyrics_button.setIconSize(QSize(18, 18))
         self.lyrics_button.setCheckable(True)
         self.lyrics_button.clicked.connect(self._set_lyrics_open)
-        self.lyrics_button.setToolTip("Показать текст трека")
-        self.lyrics_button.setAccessibleName(self.lyrics_button.toolTip())
+        self.lyrics_button.setToolTip("Показать текст трека (L / Д)")
+        self.lyrics_button.setAccessibleName("Показать текст трека")
         self.lyrics_button.hide()
         self.lyrics_panel = TrackLyricsPanel(self._cover_row)
         self.lyrics_panel.import_requested.connect(self._import_lyrics)
@@ -399,16 +399,16 @@ class ListenAndRatePage(QWidget):
         self.fullscreen_button = self._button("fullscreen", "Полноэкранный режим")
         self.fullscreen_button.clicked.connect(self._toggle_fullscreen)
         controls.addWidget(self.fullscreen_button)
-        self.notes_button = self._button("memo", "Заметки к треку")
+        self.notes_button = self._button("memo", "Заметки к треку", "N / Т")
         self.notes_button.clicked.connect(self._open_notes)
         controls.addWidget(self.notes_button)
         controls.addStretch()
-        self.previous_button = self._button("back", "Предыдущий трек")
+        self.previous_button = self._button("back", "Предыдущий трек", "Shift + ←")
         self.previous_button.clicked.connect(self._previous_track)
         controls.addWidget(self.previous_button)
-        self.pause_button = self._button("pause", "Приостановить или возобновить трек")
+        self.pause_button = self._button("pause", "Приостановить или возобновить трек", "Пробел")
         self.pause_button.clicked.connect(self._toggle_play)
-        self.next_button = self._button("arrow-right", "Следующий трек")
+        self.next_button = self._button("arrow-right", "Следующий трек", "Shift + →")
         self.next_button.clicked.connect(self._skip_track)
         controls.addWidget(self.pause_button)
         controls.addWidget(self.next_button)
@@ -509,15 +509,48 @@ class ListenAndRatePage(QWidget):
                 obj is self or self.isAncestorOf(obj) or (kind == QEvent.Type.KeyPress and obj is self.window())
             ):
                 self._record_activity()
-                if (kind == QEvent.Type.KeyPress
-                        and (event.key() in (Qt.Key.Key_F, ord("А")) or event.text().casefold() == "а")
-                        and event.modifiers() == Qt.KeyboardModifier.NoModifier
-                        and not isinstance(obj, QLineEdit)
-                        and not isinstance(QApplication.focusWidget(), QLineEdit)):
-                    if not event.isAutoRepeat():
-                        self._toggle_fullscreen()
+                if kind == QEvent.Type.KeyPress and self._handle_shortcut(obj, event):
                     return True
         return super().eventFilter(obj, event)
+
+    def _handle_shortcut(self, obj: QWidget, event) -> bool:
+        # Игнорируем и ввод, и всплывшие от поля события, дошедшие до родителя.
+        if (obj.window() is not self.window() or QApplication.activeModalWidget() is not None
+                or QApplication.activePopupWidget() is not None
+                or isinstance(obj, QLineEdit) or isinstance(QApplication.focusWidget(), QLineEdit)):
+            return False
+
+        key = event.key()
+        modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        text = event.text().casefold()
+        if key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+            if modifiers == Qt.KeyboardModifier.NoModifier:
+                if self.progress.isEnabled() and not self.progress.isSliderDown():
+                    step = self.progress.singleStep() * (1 if key == Qt.Key.Key_Right else -1)
+                    self.progress.setValue(self._seek_limit(self._position_ms + step))
+                return True
+            if modifiers != Qt.KeyboardModifier.ShiftModifier:
+                return False
+            button = self.previous_button if key == Qt.Key.Key_Left else self.next_button
+        elif modifiers != Qt.KeyboardModifier.NoModifier:
+            return False
+        elif key == Qt.Key.Key_Space:
+            button = self.pause_button
+        elif key in (Qt.Key.Key_N, ord("Т")) or text == "т":
+            button = self.notes_button
+        elif key in (Qt.Key.Key_L, ord("Д")) or text == "д":
+            if not self._lyrics_open and (not self.cover.isVisible() or self.lyrics_panel.width() < 120):
+                return False
+            button = self.lyrics_button
+        elif key in (Qt.Key.Key_F, ord("А")) or text == "а":
+            button = self.fullscreen_button
+        else:
+            return False
+
+        # Один переход за нажатие, даже если стрелку удерживают до смены трека.
+        if not event.isAutoRepeat():
+            button.click()
+        return True
 
     def _check_idle(self) -> None:
         cursor = QCursor.pos()
@@ -566,7 +599,7 @@ class ListenAndRatePage(QWidget):
         fullscreen = self.window().isFullScreen()
         self.fullscreen_button.setIcon(line_icon("windowed" if fullscreen else "fullscreen"))
         label = "Выйти из полноэкранного режима" if fullscreen else "Полноэкранный режим"
-        self.fullscreen_button.setToolTip(f"{label} (F)")
+        self.fullscreen_button.setToolTip(f"{label} (F / А)")
         self.fullscreen_button.setAccessibleName(label)
 
     def _toggle_fullscreen(self) -> None:
@@ -659,7 +692,7 @@ class ListenAndRatePage(QWidget):
         self._lyrics_open = opened
         self.lyrics_button.setChecked(opened)
         description = "Скрыть текст трека" if opened else "Показать текст трека"
-        self.lyrics_button.setToolTip(description)
+        self.lyrics_button.setToolTip(f"{description} (L / Д)")
         self.lyrics_button.setAccessibleName(description)
         if opened:
             self._refresh_lyrics()
@@ -785,7 +818,7 @@ class ListenAndRatePage(QWidget):
         )
         self.progress.setEnabled(enabled)
         if enabled:
-            hint = "Нажмите или перетащите ползунок."
+            hint = "Нажмите или перетащите ползунок. ← / → — перемотка на 5 с."
             if self._pause_ms:
                 hint += " Чтобы дослушать трек после оценки, нажмите Play."
         elif self._phase == "tail":
@@ -837,13 +870,13 @@ class ListenAndRatePage(QWidget):
         if self._phase == "gate":
             self._set_pause_enabled(not self._rating_invalid)
 
-    def _button(self, icon: str, description: str) -> HoverButton:
+    def _button(self, icon: str, description: str, shortcut: str = "") -> HoverButton:
         button = HoverButton(parent=self)
         button.setObjectName("listenControl")
         button.setFixedSize(42, 42)
         button.setIcon(line_icon(icon))
         button.setIconSize(QSize(20, 20))
-        button.setToolTip(description)
+        button.setToolTip(f"{description} ({shortcut})" if shortcut else description)
         button.setAccessibleName(description)
         return button
 
