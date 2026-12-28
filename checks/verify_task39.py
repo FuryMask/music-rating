@@ -105,7 +105,7 @@ from app.store import STORE
 from checks.fixtures.library import populate_library
 
 populate_library(STORE)
-from app.ui.dialogs.track_dialog import FADE_MS, RISE_MS, TrackDialogOverlay
+from app.ui.dialogs.track_dialog import FADE_MS, TrackDialogOverlay
 from app.ui.main_window import MainWindow
 from app.services.cloud_library import CloudSession
 from app.ui.pages.rate_album import RateAlbumOverlay
@@ -645,7 +645,7 @@ QTest.keyClick(win, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
 check("Ctrl+F переводит фокус в поиск", win.top_bar.search_input.hasFocus())
 check("баннер удалён", win.home_page.findChild(QPushButton, "bannerAction") is None)
 actions = [win.sidebar.btn_profile,
-           win.sidebar.btn_cloud_upload, win.sidebar.btn_add]
+           win.sidebar.btn_cloud_upload, win.sidebar.btn_add, win.sidebar.btn_news]
 check("четыре кнопки действий разнесены одинаково",
       len({right.x() - left.geometry().right() for left, right in zip(actions, actions[1:])}) == 1)
 QTest.mouseClick(win.sidebar.btn_add, Qt.MouseButton.LeftButton)
@@ -681,7 +681,7 @@ check("прямоугольник страницы целиком внутри �
 
 track = TrackDialogOverlay(win)
 track.open()
-QTest.qWait(RISE_MS + 50)
+QTest.qWait(motion.BASE_MS + 50)
 for cycle in range(2):
     QTest.mouseClick(track.btn_new_artist, Qt.MouseButton.LeftButton)
     check(f"исполнитель: открытие {cycle + 1} стартует с анимацией",
@@ -695,7 +695,7 @@ for cycle in range(2):
           wait_until(lambda: not track.artist_card.isVisible()))
 
 track.btn_new_artist.click()
-QTest.qWait(RISE_MS + 50)
+QTest.qWait(motion.BASE_MS + 50)
 track.btn_artist_cancel.click()
 QTest.qWait(FADE_MS // 3)
 track.btn_new_artist.click()

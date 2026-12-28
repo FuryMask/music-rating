@@ -13,7 +13,8 @@ from app.models import Album
 from app.services.shared_library import shared_album_notes_key, shared_track_key
 from app.services.track_notes import MAX_BODY, TrackNote, parse_time, time_label
 from app.ui.widgets.hoverable import HoverButton
-from app.ui.widgets.motion import SmoothScrollArea, fade_in
+from app.ui.dialogs.dialog_card import DialogCard
+from app.ui.widgets.motion import SmoothScrollArea
 
 
 def _label(text: str, style: str = "") -> QLabel:
@@ -48,9 +49,7 @@ class TrackNotesDialog(QDialog):
         parent.installEventFilter(self)
 
         shell = QVBoxLayout(self)
-        self.card = QWidget(self)
-        self.card.setObjectName("dialogCard")
-        self.card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.card = DialogCard(self)
         self.card.setFixedWidth(560)
         shell.addWidget(self.card, 0, Qt.AlignmentFlag.AlignCenter)
         self.layout_card = QVBoxLayout(self.card)
@@ -101,7 +100,6 @@ class TrackNotesDialog(QDialog):
         self._load()
         super().open()
         QTimer.singleShot(0, self, self._fit)
-        fade_in(self.card, 180)
 
     def _fit(self) -> None:
         parent = self.parentWidget()
@@ -141,6 +139,7 @@ class TrackNotesDialog(QDialog):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(14)
         self.layout_card.addWidget(self._page)
+        self.card.reveal_content(self._page, self.heading)
         self._page.show()
         return layout
 

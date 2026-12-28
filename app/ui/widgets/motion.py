@@ -23,13 +23,12 @@ from __future__ import annotations
 import os
 import shiboken6
 
-from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QVariantAnimation
+from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QPropertyAnimation, QVariantAnimation
 from PySide6.QtWidgets import QGraphicsOpacityEffect, QScrollArea, QWidget
 
 from app.ui.widgets.scroll_bar import install_slim_scrollbars
 
 # --- Общие длительности (секунды восприятия, а не «чем быстрее, тем лучше») ---
-FAST_MS = 150       # микро-отклик: появление панели поиска
 BASE_MS = 320       # базовое движение интерфейса
 PAGE_MS = 360       # смена страницы (перекрёстное затухание)
 SCROLL_MS = 120
@@ -71,31 +70,55 @@ def animate(parent: QWidget, start, end, ms: int, on_value,
     return anim
 
 
+def configure_fade(animation: QVariantAnimation, *, start: float = 0.0,
+                   end: float = 1.0, ms: int = BASE_MS) -> None:
+    """Общий темп появления карточек, отдельных окон Qt и уведомлений."""
+    animation.setDuration(ms)
+    animation.setStartValue(start)
+    animation.setEndValue(end)
+    animation.setEasingCurve(QEasingCurve.Type.InOutSine)
+
+
 def fade_in(widget: QWidget, ms: int = BASE_MS, start: float = 0.0) -> None:
-    """Проявить виджет: прозрачность start→1 с эффектом непрозрачности.
-
-    Эффект снимается по завершении — дальше виджет рисуется как обычно.
-    Вкладывать такие эффекты (эффект на предке и потомке) нельзя.
-    """
-    if reduced_motion() or widget is None or not shiboken6.isValid(widget):
+    """Проявить виджет. Завершившийся эффект не должен снимать следующий."""
+    if widget is None or not shiboken6.isValid(widget):
         return
-    effect = widget.graphicsEffect()
-    if not isinstance(effect, QGraphicsOpacityEffect):
-        effect = QGraphicsOpacityEffect(widget)
-        effect.setOpacity(start)
-        widget.setGraphicsEffect(effect)
-    else:
-        effect.setOpacity(start)
-
-    def apply(value: float) -> None:
-        if shiboken6.isValid(effect):
-            effect.setOpacity(value)
+    old = widget.graphicsEffect()
+    if old is not None and old.objectName() == "fadeIn":
+        widget.setGraphicsEffect(None)
+    if reduced_motion() or widget.graphicsEffect() is not None:
+        return
+    effect = QGraphicsOpacityEffect(widget)
+    effect.setObjectName("fadeIn")
+    effect.setOpacity(start)
+    widget.setGraphicsEffect(effect)
 
     def done() -> None:
-        if shiboken6.isValid(widget):
+        if shiboken6.isValid(widget) and widget.graphicsEffect() is effect:
             widget.setGraphicsEffect(None)
 
-    animate(widget, start, 1.0, ms, apply, on_done=done)
+    animation = QPropertyAnimation(effect, b"opacity", widget)
+    configure_fade(animation, start=start, ms=ms)
+    animation.finished.connect(done)
+    animation.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
+
+
+def finish_fades(root: QWidget) -> None:
+    """Убираем и эффекты вложенных страниц перед повторным открытием окна."""
+    for effect in root.findChildren(QGraphicsOpacityEffect, "fadeIn"):
+        owner = effect.parent()
+        if isinstance(owner, QWidget) and owner.graphicsEffect() is effect:
+            owner.setGraphicsEffect(None)
+
+
+def fade_popup(window: QWidget) -> None:
+    """Меню и списки Qt — отдельные окна. Не меняем их маски и геометрию."""
+    if reduced_motion():
+        window.setWindowOpacity(1.0)
+        return
+    animation = QPropertyAnimation(window, b"windowOpacity", window)
+    configure_fade(animation)
+    animation.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
 
 
 class SmoothScrollArea(QScrollArea):

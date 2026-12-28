@@ -4,9 +4,7 @@
   • TrackDialogOverlay — полнооконный оверлей поверх мастера: его фон —
     РАЗМЫТЫЙ снимок содержимого окна (grab + QGraphicsBlurEffect), поэтому
     «на фоне появляется блюр изображения»;
-  • карточка трека (#dialogCard, скруглённые края) появляется в центре:
-    поднимается с низа экрана, при этом её прозрачность растёт 0 % → 100 %;
-    к моменту, когда она на своём месте, она уже полностью непрозрачна;
+  • карточка трека плавно проявляется на месте по центру окна.
   • внутри: «Название трека:», «Исполнители:» (поиск ПО БАЗЕ с
     автодополнением) и справа «плюсик»; под ними — плитки исполнителей
     (те же ArtistChip, переносятся FlowLayout-ом); исполнители,
@@ -14,7 +12,7 @@
   • плюсик открывает такое же по стилю окно «Новый исполнитель»
     (тот же функционал, что и в мастере: имя, жанр, фото). Карточка
     трека при этом съезжает вправо и делит центр экрана с новым окном.
-    Подъём и затухание повторяются при каждом открытии и закрытии;
+    Карточка исполнителя проявляется и гаснет на своём месте.
   • Esc закрывает сначала окно исполнителя, потом окно трека
     (обрабатывает мастер, см. create_album._handle_escape).
 
@@ -51,14 +49,13 @@ from app.ui.widgets.cover_picker import CoverPickerCard
 from app.ui.widgets.flow_layout import FlowLayout
 from app.ui.widgets.glass import line_icon
 from app.ui.widgets.hoverable import HoverButton
-from app.ui.widgets.motion import SmoothScrollArea
+from app.ui.widgets.motion import BASE_MS, SmoothScrollArea, configure_fade, reduced_motion
 from app.ui.dialogs.exit_confirm_dialog import _make_blurred
 
 TRACK_CARD_SIZE = (430, 400)   # карточка «Новый трек»
 ARTIST_CARD_SIZE = (380, 440)  # карточка «Новый исполнитель»
 SPLIT_GAP = 28                 # просвет между карточками в сплит-режиме
 
-RISE_MS = 320   # подъём с низа + проявление
 MOVE_MS = 300   # съезд карточки трека вправо/обратно
 FADE_MS = 200   # растворение окна исполнителя
 
@@ -430,24 +427,31 @@ class TrackDialogOverlay(QWidget):
                       on_done=None) -> None:
         """Позиция + прозрачность параллельно; прежние анимации гасятся."""
         self._stop_card_anim(card)
-
-        pos_anim = QPropertyAnimation(card, b"pos", card)
-        pos_anim.setDuration(ms)
-        pos_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        pos_anim.setStartValue(card.pos())
-        pos_anim.setEndValue(target)
-
-        fade_anim = QPropertyAnimation(fx, b"opacity", card)
-        fade_anim.setDuration(ms)
-        fade_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        fade_anim.setStartValue(fx.opacity())
-        fade_anim.setEndValue(fade_to)
+        fx.setEnabled(not reduced_motion() and fx.opacity() != fade_to)
+        if reduced_motion():
+            card.move(target)
+            fx.setOpacity(fade_to)
+            if on_done is not None:
+                on_done()
+            return
 
         group = QParallelAnimationGroup(card)
-        group.addAnimation(pos_anim)
+        # Только уже открытый трек сдвигается, освобождая место исполнителю.
+        if card.pos() != target:
+            pos_anim = QPropertyAnimation(card, b"pos", card)
+            pos_anim.setDuration(ms)
+            pos_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            pos_anim.setStartValue(card.pos())
+            pos_anim.setEndValue(target)
+            group.addAnimation(pos_anim)
+
+        fade_anim = QPropertyAnimation(fx, b"opacity", card)
+        configure_fade(fade_anim, start=fx.opacity(), end=fade_to, ms=ms)
         group.addAnimation(fade_anim)
+
         def finish() -> None:
             self._groups.pop(card, None)
+            fx.setEnabled(False)
             group.deleteLater()
             if on_done is not None:
                 on_done()
@@ -459,6 +463,7 @@ class TrackDialogOverlay(QWidget):
     def _stop_animations(self) -> None:
         for card in (self.track_card, self.artist_card):
             self._stop_card_anim(card)
+            card.graphicsEffect().setEnabled(False)
 
     # ==================================================================
     # Открытие / закрытие
@@ -469,7 +474,7 @@ class TrackDialogOverlay(QWidget):
         *,
         imported_artists: dict[str, ArtistDraft] | None = None,
     ) -> None:
-        """Показать: блюр-фон → карточка трека поднимается из низа.
+        """Проявить карточку трека в центре окна.
 
         preset_artists — исполнители, закреплённые за альбомом: они
         сразу выбраны в треке (можно оставить или убрать крестиком).
@@ -493,9 +498,9 @@ class TrackDialogOverlay(QWidget):
 
         target = self._single_track_pos()
         self._track_fx.setOpacity(0.0)
-        self.track_card.move(target.x(), self.height() + 8)
+        self.track_card.move(target)
         self.track_card.show()
-        self._animate_card(self.track_card, self._track_fx, target, 1.0, RISE_MS)
+        self._animate_card(self.track_card, self._track_fx, target, 1.0, BASE_MS)
         self.input_track_title.setFocus()
 
     def close(self) -> None:
@@ -529,11 +534,11 @@ class TrackDialogOverlay(QWidget):
         )
         if not self.artist_card.isVisible():
             self._artist_fx.setOpacity(0.0)
-            self.artist_card.move(artist_target.x(), self.height() + 8)
+            self.artist_card.move(artist_target)
             self.artist_card.show()
         self.artist_card.raise_()
         self._animate_card(
-            self.artist_card, self._artist_fx, artist_target, 1.0, RISE_MS
+            self.artist_card, self._artist_fx, artist_target, 1.0, BASE_MS
         )
         self.input_artist_name.setFocus()
 
@@ -548,7 +553,7 @@ class TrackDialogOverlay(QWidget):
         _, artist_target = self._split_positions()
         self._animate_card(
             self.artist_card, self._artist_fx,
-            artist_target + QPoint(0, 48), 0.0, FADE_MS,
+            artist_target, 0.0, FADE_MS,
             on_done=self.artist_card.hide,
         )
         # Карточка трека возвращается в центр

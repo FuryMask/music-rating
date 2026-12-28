@@ -3,10 +3,6 @@
 from operator import itemgetter
 
 from PySide6.QtCore import (
-    QEasingCurve,
-    QParallelAnimationGroup,
-    QPropertyAnimation,
-    QPoint,
     QSize,
     Qt,
     QUrl,
@@ -20,7 +16,6 @@ from PySide6.QtGui import (
     QShortcut,
 )
 from PySide6.QtWidgets import (
-    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -41,6 +36,7 @@ from app.services.spotify import SpotifyAlbum, SpotifyError
 from app.services.yandex_music import YandexMusicAlbum, YandexMusicError
 from app.services.ytmusic import YTMusicAlbum, YTMusicError
 from app.store import STORE
+from app.ui.dialogs.dialog_card import DialogCard
 from app.ui.widgets.hoverable import HoverButton
 from app.ui.widgets.scroll_bar import install_slim_scrollbars
 from app.ui.widgets.task_progress import TaskProgressBar
@@ -52,8 +48,6 @@ CARD_SIZE = (460, 380)
 CHOICE_BUTTON_WIDTH = 280  # кнопки выбора — фиксированной ширины по центру
 SEARCH_PAGE = 2
 SEARCH_TITLES = {"spotify": "Поиск в Spotify", "yandex": "Поиск в Яндекс Музыке"}
-RISE_MS = 320            # подъём с низа + проявление
-BLUR_RADIUS = 26         # сила блюра фона (как в диалоге трека)
 
 NOT_LINK_MSG = (
     "Это не ссылка на альбом Deezer, Spotify, YouTube Music, "
@@ -90,7 +84,6 @@ def detect_provider(link: str) -> str:
     return ""
 
 
-
 class CreateChoiceOverlay(QWidget):
     """Выбор создания вручную, импорта по ссылке или поиска в каталоге."""
 
@@ -109,20 +102,14 @@ class CreateChoiceOverlay(QWidget):
         self._dup_link: str | None = None  # ссылка уже созданного альбома
         self._search_provider = "spotify"
 
-        self.card = QWidget(self)
-        self.card.setObjectName("dialogCard")
-        self.card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.card.setFixedSize(*CARD_SIZE)
-
-        self._fx = QGraphicsOpacityEffect(self.card)
-        self._fx.setOpacity(1.0)
-        self.card.setGraphicsEffect(self._fx)
+        self.card = DialogCard(self, CARD_SIZE)
 
         card_v = QVBoxLayout(self.card)
         card_v.setContentsMargins(24, 22, 24, 22)
         card_v.setSpacing(12)
 
         self.pages = QStackedWidget(self.card)
+        self.pages.currentChanged.connect(lambda _: self.card.reveal_content(self.pages))
         card_v.addWidget(self.pages)
         self.pages.addWidget(self._make_choice_page())
         self.pages.addWidget(self._make_link_page())
@@ -560,7 +547,7 @@ class CreateChoiceOverlay(QWidget):
             self._import_progress.hide()
 
     # ==================================================================
-    # Открытие / закрытие (блюр-фон + подъём карточки, как в треке)
+    # Открытие и закрытие карточки на размытом фоне
     # ==================================================================
     def open(self) -> None:
         if self._loading:
@@ -580,34 +567,9 @@ class CreateChoiceOverlay(QWidget):
 
         self.show()
         self.raise_()
-
-        target = QPoint(
-            (self.width() - CARD_SIZE[0]) // 2,
-            (self.height() - CARD_SIZE[1]) // 2,
-        )
-        self._fx.setOpacity(0.0)
-        self.card.move(target.x(), self.height() + 8)
-
-        pos_anim = QPropertyAnimation(self.card, b"pos", self.card)
-        pos_anim.setDuration(RISE_MS)
-        pos_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        pos_anim.setStartValue(self.card.pos())
-        pos_anim.setEndValue(target)
-        fade_anim = QPropertyAnimation(self._fx, b"opacity", self.card)
-        fade_anim.setDuration(RISE_MS)
-        fade_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        fade_anim.setStartValue(0.0)
-        fade_anim.setEndValue(1.0)
-        group = QParallelAnimationGroup(self.card)
-        group.addAnimation(pos_anim)
-        group.addAnimation(fade_anim)
-
-        self.card.show()
-        group.start(QParallelAnimationGroup.DeletionPolicy.DeleteWhenStopped)
         self.btn_manual.setFocus()
 
     def close_overlay(self) -> None:
-        self.card.hide()
         self.hide()
 
     def handle_escape(self) -> None:
@@ -636,11 +598,7 @@ class CreateChoiceOverlay(QWidget):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         if self.isVisible():
-            self.card.move(
-                (self.width() - CARD_SIZE[0]) // 2,
-                (self.height() - CARD_SIZE[1]) // 2,
-            )
-            self._fx.setOpacity(1.0)
+            self.card.recenter()
 
     def mousePressEvent(self, event) -> None:
         # Клик по фону ничего не делает (закрытие — по кнопкам/Esc)

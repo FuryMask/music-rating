@@ -231,9 +231,9 @@ class NoteMarkers(QFrame):
         self._anchor = dot
         self._index = 0
         self._show_note(0)
+        fade_in(self)
         self.show()
         self.raise_()
-        fade_in(self, 140)
 
     def _open_dot(self, dot) -> None:
         self._preview(dot)

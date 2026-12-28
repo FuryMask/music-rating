@@ -6,7 +6,7 @@ from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVB
 from app.ui.widgets.combo_box import DarkComboBox
 from app.ui.widgets.glass import line_icon
 from app.ui.widgets.hoverable import HoverButton
-from app.ui.widgets.motion import FAST_MS, fade_in
+from app.ui.widgets.motion import fade_in
 
 
 class _Selector(DarkComboBox):
@@ -109,9 +109,9 @@ class CollectionFilters(QWidget):
         self.panel.setVisible(expanded)
 
     def _toggle_panel(self, expanded: bool) -> None:
-        self.panel.setVisible(expanded)
         if expanded:
-            fade_in(self.panel, FAST_MS)
+            fade_in(self.panel)
+        self.panel.setVisible(expanded)
 
     def values(self) -> dict[str, str | int]:
         selected = {key: combo.currentData() for key, combo in self.fields.items()

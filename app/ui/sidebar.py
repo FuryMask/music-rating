@@ -34,6 +34,7 @@ class ProfileButton(ActionButton):
 
 class Sidebar(QFrame):
     add_album_clicked = Signal()
+    news_clicked = Signal()
     profile_clicked = Signal()
     update_clicked = Signal()
     cloud_upload_clicked = Signal()
@@ -107,13 +108,19 @@ class Sidebar(QFrame):
         self.btn_add.setAccessibleName("Добавить альбом")
         self.btn_add.clicked.connect(self.add_album_clicked.emit)
 
+        self.btn_news = ActionButton("news", self)
+        self.btn_news.setObjectName("newsButton")
+        self.btn_news.setToolTip("Новости")
+        self.btn_news.setAccessibleName("Новости")
+        self.btn_news.clicked.connect(self.news_clicked.emit)
+
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(12)
         row.addWidget(self.btn_profile)
         row.addWidget(self.btn_cloud_upload)
         row.addWidget(self.btn_add)
-        row.addStretch()
+        row.addWidget(self.btn_news)
         layout.addLayout(row)
         self.version_label = QLabel(VERSION, self)
         self.version_label.setObjectName("appVersion")

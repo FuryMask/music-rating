@@ -31,6 +31,10 @@ english.CloseMusicRating=Close Music Rating and try the installation again.
 Source: "..\dist\MusicRating.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\app\resources\music-rating.ico"; DestDir: "{app}"; Flags: ignoreversion
 
+[Registry]
+; Seed the last run for upgrades from builds which predate the news feed.
+Root: HKCU; Subkey: "Software\Music Rating\Music Rating\news"; ValueType: string; ValueName: "lastVersion"; ValueData: "{code:InitialNewsVersion}"; Flags: createvalueifdoesntexist uninsdeletevalue
+
 [Icons]
 Name: "{autoprograms}\Music Rating"; Filename: "{app}\MusicRating.exe"; WorkingDir: "{app}"; IconFilename: "{app}\music-rating.ico"
 Name: "{autodesktop}\Music Rating"; Filename: "{app}\MusicRating.exe"; WorkingDir: "{app}"; IconFilename: "{app}\music-rating.ico"
@@ -50,6 +54,7 @@ var
   TargetExecutable: String;
   RunningWindow: HWND;
   RunningProcess: THandle;
+  PreviousVersion: String;
 
 function EnumWindows(Callback, Param: NativeInt): BOOL;
   external 'EnumWindows@user32.dll stdcall';
@@ -99,12 +104,21 @@ begin
     CloseHandle(Process);
 end;
 
+function InitialNewsVersion(Param: String): String;
+begin
+  Result := PreviousVersion;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Callback: NativeInt;
   WaitResult: DWORD;
 begin
   Result := '';
+  if not RegQueryStringValue(HKCU,
+    'Software\Microsoft\Windows\CurrentVersion\Uninstall\MusicRating.FuryMask_is1',
+    'DisplayVersion', PreviousVersion) then
+    PreviousVersion := '{#AppVersion}';
   TargetExecutable := ExpandConstant('{app}\MusicRating.exe');
   Callback := CreateCallback(@FindMusicRatingWindow);
   repeat

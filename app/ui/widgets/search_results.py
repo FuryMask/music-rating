@@ -143,10 +143,9 @@ class SearchResultsPanel(QWidget):
         Плавно только при переходе «скрыта → видна»: на каждом
         нажатии клавиши панель не должна мигать.
         """
-        was_visible = self.isVisible()
-        self.show()
-        if not was_visible:
-            motion.fade_in(self, ms=motion.FAST_MS + 40)
+        if not self.isVisible():
+            motion.fade_in(self)
+            self.show()
 
     # --- Построение по запросу ---
     def update_for(self, query: str) -> None:

@@ -20,7 +20,7 @@ from app.services.deezer import DeezerAlbum
 from app.services.genius import GeniusAlbum
 from app.services.music_catalog import MusicCatalog
 from app.services.spotify import SpotifyAlbum
-from app.services.updates import Updates
+from app.services.updates import Updates, first_start_after_update
 from app.services.yandex_music import YandexMusicAlbum
 from app.services.ytmusic import YTMusicAlbum
 from app.store import DATA_DIR, STORE
@@ -28,6 +28,7 @@ from app.ui.dialogs.album_import_progress import AlbumImportProgress
 from app.ui.dialogs.cloud_upload_dialog import CloudUploadDialog
 from app.ui.dialogs.create_choice_dialog import CreateChoiceOverlay
 from app.ui.dialogs.delete_confirm_dialog import DeleteConfirmOverlay
+from app.ui.dialogs.news_dialog import NewsDialog
 from app.ui.dialogs.profile_dialog import ProfileOverlay
 from app.ui.dialogs.rate_after_create_dialog import RateAfterCreateOverlay
 from app.ui.dialogs.track_notes_dialog import TrackNotesDialog
@@ -42,6 +43,7 @@ from app.ui.pages.rate_album import RateAlbumOverlay
 from app.ui.sidebar import Sidebar
 from app.ui.top_bar import TopBar
 from app.ui.widgets.drop_animation import pre_hide, run_drop_in
+from app.ui.widgets.motion import fade_popup
 from app.ui.widgets.page_stack import AnimatedStackedWidget
 from app.ui.widgets.search_results import SearchResultsPanel
 from app.ui.widgets.toast import KIND_ERROR, ToastManager, notify
@@ -92,6 +94,7 @@ class MainWindow(QMainWindow):
 
         # 1. Верхняя полоса с поиском
         self._recap_directory = DATA_DIR / "recaps"
+        self._news_dialog = NewsDialog(self)
         self._cloud_upload = CloudUploadDialog(self)
         self._track_notes = TrackNotesDialog(self, self._cloud_upload)
         year = max(self._recap_records(), default=None)
@@ -116,6 +119,7 @@ class MainWindow(QMainWindow):
 
         self.sidebar = Sidebar(body)
         self.sidebar.add_album_clicked.connect(self.open_create_choice)
+        self.sidebar.news_clicked.connect(self.open_news)
         self.sidebar.profile_clicked.connect(self.open_profile)
         self.sidebar.cloud_upload_clicked.connect(self.open_cloud_upload)
         self.sidebar.destination_clicked.connect(self._open_destination)
@@ -298,6 +302,10 @@ class MainWindow(QMainWindow):
         # сначала дешёвая проверка типа: иначе перестройка главной
         # (сотни событий) тратит время на питон-вызовы (Task 45)
         etype = event.type()
+        if etype == QEvent.Type.Show and isinstance(obj, QWidget) and obj.isWindow():
+            if ((obj.windowType() == Qt.WindowType.Popup and obj.objectName() != "comboPopup")
+                    or obj.inherits("QTipLabel")):
+                fade_popup(obj)
         if etype == QEvent.Type.KeyPress:
             if self._annual_recap is not None and self._annual_recap.isVisible() and (
                 obj is self._annual_recap or isinstance(obj, QWidget) and self._annual_recap.isAncestorOf(obj)
@@ -346,6 +354,7 @@ class MainWindow(QMainWindow):
                 self._after_create_overlay,  # «оценить сейчас?»
                 self._profile_overlay,     # профиль (вход/регистрация)
                 self._cloud_upload,
+                self._news_dialog,
                 self._track_notes,
                 self._annual_recap,
             )
@@ -391,8 +400,19 @@ class MainWindow(QMainWindow):
     def _on_cloud_members_changed(self, _members: dict[str, str]) -> None:
         self._on_cloud_session_changed(self._cloud_upload.catalog_session())
 
+    def open_news(self) -> None:
+        self.search_panel.hide()
+        self._news_dialog.open()
+
     def start_cloud(self) -> None:
-        self._cloud_upload.start_monitoring()
+        if first_start_after_update():
+            # Сначала новости. Окно входа или сравнения откроется после них один раз.
+            self._news_dialog.finished.connect(
+                self._cloud_upload.start_monitoring, Qt.ConnectionType.SingleShotConnection
+            )
+            self.open_news()
+        else:
+            self._cloud_upload.start_monitoring()
 
     def _cloud_display_name(self, session: CloudSession) -> str:
         return session.display_name or self._cloud_upload.members().get(session.user_id, "")
