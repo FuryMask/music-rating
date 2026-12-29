@@ -28,6 +28,7 @@
 
 from pathlib import Path
 from urllib.parse import quote, unquote
+import sqlite3
 from xml.sax.saxutils import escape
 
 from PySide6.QtCore import QSize, Qt, Signal
@@ -35,6 +36,7 @@ from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QBoxLayout,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QVBoxLayout,
@@ -50,6 +52,7 @@ from app.ui.pages.rate_album import (
     RATE_CELL_H,
     RATE_CELL_W,
     SECRET_VALUE,
+    active_raters,
 )
 from app.ui.widgets import art_cache
 from app.ui.widgets.cover_view import CoverView
@@ -57,6 +60,8 @@ from app.ui.widgets.drop_animation import queue_drop_in
 from app.ui.widgets.glass import line_icon
 from app.ui.widgets.hoverable import HoverButton
 from app.ui.widgets.motion import BASE_MS, SmoothScrollArea
+from app.ui.widgets.priority_input import PriorityInput
+from app.ui.widgets.toast import KIND_ERROR, notify
 from app.ui.widgets.track_note_button import add_track_title
 from app.ui.widgets.track_row import TRACK_INDEX_WIDTH, TRACK_ROW_HEIGHT
 
@@ -118,6 +123,8 @@ class AlbumDetailPage(QWidget):
         # Без этого флага QSS-фон страницы (мягкий градиент) не рисуется
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._album: Album | None = None
+        self._priority_members: dict[str, str] = {}
+        self.priority_inputs: dict[str, PriorityInput] = {}
 
         root = QVBoxLayout(self)
         root.setContentsMargins(36, 28, 36, 24)
@@ -282,6 +289,21 @@ class AlbumDetailPage(QWidget):
         frame_v = QVBoxLayout(self.tracks_frame)
         frame_v.setContentsMargins(10, 6, 10, 6)
         frame_v.setSpacing(0)
+        self.table_tabs = QWidget(self.tracks_frame)
+        tabs = QHBoxLayout(self.table_tabs)
+        tabs.setContentsMargins(4, 4, 4, 6)
+        self.btn_tracks = HoverButton("Треклист", self.table_tabs, outline_radius=14)
+        self.btn_priorities = HoverButton("Приоритеты", self.table_tabs, outline_radius=14)
+        for tab in (self.btn_tracks, self.btn_priorities):
+            tab.setObjectName("navButton")
+            tab.setCheckable(True)
+            tab.setAutoExclusive(True)
+            tabs.addWidget(tab)
+        tabs.addStretch(1)
+        self.btn_tracks.clicked.connect(lambda: self._select_table(False))
+        self.btn_priorities.clicked.connect(lambda: self._select_table(True))
+        self.table_tabs.hide()
+        frame_v.addWidget(self.table_tabs)
         self.tracks_area = SmoothScrollArea(self.tracks_frame)
         self.tracks_area.setWidgetResizable(True)
         self.tracks_area.setFrameShape(SmoothScrollArea.Shape.NoFrame)
@@ -297,6 +319,11 @@ class AlbumDetailPage(QWidget):
         self.tracks_v.setSpacing(0)
         self.tracks_area.setWidget(self.tracks_container)
         frame_v.addWidget(self.tracks_area)
+        self.priority_area = SmoothScrollArea(self.tracks_frame)
+        self.priority_area.setWidgetResizable(True)
+        self.priority_area.setFrameShape(QFrame.Shape.NoFrame)
+        self.priority_area.hide()
+        frame_v.addWidget(self.priority_area)
         root.addWidget(self.tracks_frame, 1)
 
     # --- Данные ---
@@ -319,6 +346,7 @@ class AlbumDetailPage(QWidget):
         """Показать альбом (клик по карточке на главной)."""
         self._album = album
 
+        self.cover.set_red_glow(album.pinned_last)
         pixmap = art_cache.load_pixmap(STORE.resolve(album.cover_path))
         if pixmap is not None:
             self.cover.set_photo(pixmap)
@@ -334,6 +362,9 @@ class AlbumDetailPage(QWidget):
         self.lbl_meta.setText(album.meta_text)
         self.lbl_old_mark.setVisible(album.source_id in self._excel_albums)
         self._set_source(album)
+        self.table_tabs.setVisible(album.recommendation is not None)
+        self._select_table(False)
+        self._rebuild_priorities()
         self._sync_rating(album)
         self._rebuild_tracks(album)
         self.play_entrance()
@@ -389,12 +420,101 @@ class AlbumDetailPage(QWidget):
         self.lbl_source.setText(text)
 
     # --- Оценка: строка под «год · жанр» + блок «Оценить?» справа ---
+    def _select_table(self, priorities: bool) -> None:
+        self.btn_priorities.setChecked(priorities)
+        self.btn_tracks.setChecked(not priorities)
+        self.tracks_area.setVisible(not priorities)
+        self.priority_area.setVisible(priorities)
+        if priorities and self.priority_area.widget():
+            queue_drop_in(self.priority_area, [self.priority_area.widget()], ms=BASE_MS, offset=8)
+
+    def set_priority_members(self, members: dict[str, str]) -> None:
+        if members == self._priority_members:
+            return
+        self._priority_members = dict(members)
+        if self._album and self._album.recommendation:
+            self._rebuild_priorities()
+            self._sync_rating(self._album)
+
+    def _rebuild_priorities(self) -> None:
+        album = self._album
+        self.priority_inputs = {}
+        previous = self.priority_area.takeWidget()
+        if previous is not None:
+            previous.deleteLater()
+        if not album or not album.recommendation:
+            return
+        proposal = album.recommendation
+        members = active_raters(self._priority_members)
+        members.setdefault(proposal.author_id, proposal.author_name)
+        # При недоступном справочнике должны оставаться видны все учтённые голоса.
+        for key in proposal.priorities:
+            members.setdefault(key, self._priority_members.get(key, "Участник"))
+
+        table = QWidget()
+        grid = QGridLayout(table)
+        grid.setContentsMargins(6, 2, 6, 4)
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(6)
+        grid.addWidget(QLabel("Приоритет", table), 1, 0)
+        for column, (key, name) in enumerate(members.items(), 1):
+            header = QLabel(table)
+            header.setTextFormat(Qt.TextFormat.PlainText)
+            header.setText(name)
+            header.setToolTip(name)
+            header.setObjectName("detailMeta")
+            header.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            header.setMaximumWidth(160)
+            grid.addWidget(header, 0, column)
+            cell = PriorityInput(table)
+            cell.setAccessibleName(f"Приоритет · {name}")
+            cell.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            cell.setFixedWidth(70)
+            cell.setPlaceholderText("—")
+            cell.setText(str(proposal.priorities.get(key, "")))
+            cell.editingFinished.connect(lambda k=key, field=cell: self._save_priority(k, field))
+            self.priority_inputs[key] = cell
+            grid.addWidget(cell, 1, column, Qt.AlignmentFlag.AlignHCenter)
+        grid.setColumnStretch(len(members) + 1, 1)
+        grid.setRowStretch(2, 1)
+        self.priority_area.setWidget(table)
+
+    def _save_priority(self, key: str, cell: PriorityInput) -> None:
+        album = self._album
+        if not album or not album.recommendation or self.priority_inputs.get(key) is not cell:
+            return
+        value = cell.value()
+        previous = album.recommendation.priorities.get(key)
+        if value is None and (key == album.recommendation.author_id or cell.text()):
+            cell.setText(str(previous or ""))
+            return
+        try:
+            STORE.set_priority(album, key, value)
+        except (sqlite3.Error, ValueError):
+            cell.setText(str(previous or ""))
+            notify(self, "Не удалось сохранить приоритет альбома.", KIND_ERROR)
+            return
+        self._sync_rating(album)
+
     def _sync_rating(self, album: Album) -> None:
         rated = album.rating is not None
+        proposal = album.recommendation
+        self.lbl_not_rated.setTextFormat(Qt.TextFormat.PlainText)
+        if proposal:
+            author = self._priority_members.get(proposal.author_id, proposal.author_name)
+            label = f"Предлагает {author}"
+            self.lbl_not_rated.setText(self.lbl_not_rated.fontMetrics().elidedText(
+                label, Qt.TextElideMode.ElideRight, 220))
+            self.lbl_not_rated.setToolTip(label)
+            self.lbl_rating.setText(f"Приоритет: {proposal.display_priority}")
+            self.lbl_rating.setStyleSheet(f"color: {ACCENT};")
+        else:
+            self.lbl_not_rated.setToolTip("")
+            self.lbl_not_rated.setText("Этот альбом ещё не оценили")
         if rated:
             self.lbl_rating.setText(f"Оценка: {album.rating:.1f}")
             self.lbl_rating.setStyleSheet(f"color: {rating_color(album.rating)};")
-        self.lbl_rating.setVisible(rated)
+        self.lbl_rating.setVisible(rated or proposal is not None)
         self.lbl_not_rated.setVisible(not rated)
         self.btn_rate.setText("Редактировать оценку" if rated or album.excluded_tracks else "Оценить")
         self.btn_rate.setToolTip(self.btn_rate.text())

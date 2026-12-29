@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 from urllib.error import URLError
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
@@ -312,6 +313,59 @@ class TrackNotesTest(unittest.TestCase):
         self.assertEqual(len(markers.dots), 3)
         self.addCleanup(rate._close_player)
         return player, markers
+
+    def test_click_time_in_popup_seeks_to_selected_note(self):
+        player, markers = self._open_markers()
+        markers._preview(markers.dots[1])
+        self.assertFalse(markers.time.isEnabled())
+        player._phase = "playing"
+        player._can_seek = True
+        player._sync_seek_control()
+        self.assertTrue(markers.time.isEnabled())
+        markers.next.click()
+        markers.next.click()
+        self.assertEqual(markers.time.text(), "0:31")
+        with patch.object(player, "_call", return_value=True) as media:
+            QTest.mouseClick(markers.time, Qt.MouseButton.LeftButton)
+            media.assert_called_once_with("seek", seek_ms=31000)
+            self.assertFalse(markers.isVisible())
+            self.assertEqual(player.progress.value(), 31000)
+            self.assertEqual(player.elapsed_time.text(), "0:31")
+            self.assertFalse(player.progress.isEnabled())
+            self.assertFalse(markers.time.isEnabled())
+
+    def test_note_list_seek_and_track_change(self):
+        player, markers = self._open_markers()
+        player._phase = "playing"
+        player._can_seek = True
+        player._sync_seek_control()
+        player.notes_button.click()
+        self.wait()
+        with patch.object(player, "_call", return_value=True) as media:
+            buttons = self.dialog._page.findChildren(QPushButton, "noteTime")
+            self.assertEqual([b.text() for b in buttons], ["0:00", "0:30", "0:30", "0:31", "2:00"])
+            self.assertTrue(buttons[0].isEnabled())
+            QTest.mouseClick(buttons[0], Qt.MouseButton.LeftButton)
+            media.assert_called_once_with("seek", seek_ms=0)
+            self.assertFalse(self.dialog.isVisible())
+            self.assertEqual(player.progress.value(), 0)
+            player._seek_target = None
+            player._sync_seek_control()
+            player.notes_button.click()
+            self.wait()
+            button = self.dialog._page.findChildren(QPushButton, "noteTime")[1]
+            self.assertTrue(button.isEnabled())
+            player._show_track(2)  # Повтор того же названия в другом месте альбома.
+            player._update_timeline(5000, 120000)
+            player._can_seek = True
+            player._sync_seek_control()
+            self.assertTrue(player.progress.isEnabled())
+            self.assertFalse(button.isEnabled())
+            button.click()
+            self.assertTrue(self.dialog.isVisible())
+            self.assertEqual(player.progress.value(), 5000)
+            self.assertEqual(media.call_count, 1)
+            self.dialog.reject()
 
     def test_hover_click_react_and_remove(self):
         player, markers = self._open_markers()

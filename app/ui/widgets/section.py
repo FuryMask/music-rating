@@ -94,7 +94,7 @@ class Section(QWidget):
         header.setContentsMargins(EDGE_PAD, 0, 0, 0)  # выравнивание с карточками
         self._layout.addWidget(header)
 
-        self._row: QScrollArea | None = None
+        self._row: CardRow | None = None
         self._empty: QLabel | None = None
         self.set_cards(cards or [])
 

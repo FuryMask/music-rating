@@ -17,6 +17,7 @@ Deezer (там обложка приходит вместе с данными а
 """
 
 import json
+from collections import deque
 from urllib.parse import urlencode
 
 from PySide6.QtCore import QObject, QUrl, Signal
@@ -26,6 +27,7 @@ from PySide6.QtNetwork import (
     QNetworkRequest,
 )
 
+from app.models import Artist
 from app.services.deezer import API_BASE, REQUEST_TIMEOUT_MS, save_image_bytes
 from app.store import STORE
 
@@ -51,7 +53,7 @@ class ArtBackfiller(QObject):
         self._nam.setRedirectPolicy(
             QNetworkRequest.RedirectPolicy.NoLessSafeRedirectPolicy
         )
-        self._queue: list[object] = []
+        self._queue: deque[Artist] = deque()
         self._changed = False
         self._running = False
 
@@ -64,7 +66,7 @@ class ArtBackfiller(QObject):
         if not artists:
             self.finished.emit(False)
             return
-        self._queue = list(artists)
+        self._queue.extend(artists)
         self._changed = False
         self._running = True
         self._probe()
@@ -91,21 +93,35 @@ class ArtBackfiller(QObject):
             return
         self._next()
 
-    def _next(self) -> None:
-        if not self._queue:
-            self._running = False
-            self.finished.emit(self._changed)
-            return
-        artist = self._queue.pop(0)
-        url = f"{API_BASE}/search/artist?{urlencode({'q': artist.name, 'limit': 5})}"
-        reply = self._nam.get(self._request(url))
-        reply.finished.connect(lambda: self._artist_search_done(reply, artist))
+    @staticmethod
+    def _wanted(artist: Artist, name: str) -> bool:
+        # Пока шёл запрос, пользователь мог сменить фото, имя или всю базу.
+        return not artist.photo_path and artist.name == name and STORE.find_artist(name) is artist
 
-    # --- Исполнители --------------------------------------------------------
-    def _artist_search_done(self, reply: QNetworkReply, artist) -> None:
-        payload = self._json(reply)
+    def _next(self) -> None:
+        while self._queue:
+            artist = self._queue.popleft()
+            name = artist.name
+            if not self._wanted(artist, name):
+                continue
+            url = f"{API_BASE}/search/artist?{urlencode({'q': name, 'limit': 5})}"
+            reply = self._nam.get(self._request(url))
+            reply.finished.connect(lambda: self._artist_search_done(reply, artist, name))
+            return
+        self._running = False
+        self.finished.emit(self._changed)
+
+    def _artist_search_done(self, reply: QNetworkReply, artist: Artist, name: str) -> None:
+        try:
+            payload = self._json(reply)
+        finally:
+            reply.deleteLater()
+        entries = payload.get("data")
+        if not isinstance(entries, list) or not self._wanted(artist, name):
+            self._next()
+            return
         photo_url = None
-        for entry in payload.get("data") or []:
+        for entry in entries:
             if not isinstance(entry, dict):
                 continue
             if _norm(entry.get("name") or "") != _norm(artist.name):
@@ -118,31 +134,22 @@ class ArtBackfiller(QObject):
             if isinstance(photo_url, str) and photo_url:
                 break
             photo_url = None
-        if photo_url:
-            self._download(photo_url, lambda path: self._artist_saved(artist, path))
-        else:
+        if not photo_url:
             self._next()
+            return
+        download = self._nam.get(self._request(photo_url))
+        download.finished.connect(lambda: self._download_done(download, artist, name))
 
-    def _artist_saved(self, artist, path: str) -> None:
-        STORE.update_artist_photo(artist, path)
-        self._changed = True
-        self.changed.emit()
-        self._next()
-
-    # --- Скачивание ----------------------------------------------------------
-    def _download(self, url: str, on_saved) -> None:
-        reply = self._nam.get(self._request(url))
-        reply.finished.connect(lambda: self._download_done(reply, on_saved))
-
-    def _download_done(self, reply: QNetworkReply, on_saved) -> None:
-        ok = reply.error() == QNetworkReply.NetworkError.NoError
+    def _download_done(self, reply: QNetworkReply, artist: Artist, name: str) -> None:
+        ok = reply.error() == QNetworkReply.NetworkError.NoError and self._wanted(artist, name)
         raw = bytes(reply.readAll()) if ok else b""
         reply.deleteLater()
         path = save_image_bytes(raw) if raw else None
         if path:
-            on_saved(path)
-        else:
-            self._next()
+            STORE.update_artist_photo(artist, path)
+            self._changed = True
+            self.changed.emit()
+        self._next()
 
     def _json(self, reply: QNetworkReply) -> dict:
         if reply.error() != QNetworkReply.NetworkError.NoError:

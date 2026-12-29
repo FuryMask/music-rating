@@ -166,8 +166,9 @@ class SearchResultsPanel(QWidget):
             matches = (entry for entry in ranked if entry[0] < NO_MATCH)
             return nsmallest(PANEL_LIMIT, matches, key=itemgetter(0))
 
-        albums = best_matches(STORE.albums, lambda album: album.title)
-        track_items = ((album, track) for album in STORE.albums for track in album.tracks)
+        library = STORE.library_albums()
+        albums = best_matches(library, lambda album: album.title)
+        track_items = ((album, track) for album in library for track in album.tracks)
         tracks = best_matches(track_items, lambda item: item[1].title)
         artists = best_matches(STORE.artists, lambda artist: artist.name)
 

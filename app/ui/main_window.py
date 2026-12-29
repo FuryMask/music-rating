@@ -37,7 +37,7 @@ from app.ui.pages.album_detail import AlbumDetailPage
 from app.ui.pages.annual_recap import AnnualRecapOverlay
 from app.ui.pages.artist_detail import ArtistDetailPage
 from app.ui.pages.artist_editor import ArtistEditorPage
-from app.ui.pages.collection_page import CollectionPage
+from app.ui.pages.collection_page import MODE_SUGGESTIONS, CollectionPage
 from app.ui.pages.create_album import CreateAlbumOverlay
 from app.ui.pages.rate_album import RateAlbumOverlay
 from app.ui.sidebar import Sidebar
@@ -61,6 +61,7 @@ class MainWindow(QMainWindow):
         self._album_import_progress = AlbumImportProgress(self)
         self._overlay: CreateAlbumOverlay | None = None
         self._choice_overlay: CreateChoiceOverlay | None = None
+        self._choice_proposer: tuple[str, str] | None = None
         self._delete_overlay: DeleteConfirmOverlay | None = None
         self._rate_overlay: RateAlbumOverlay | None = None
         self._after_create_overlay: RateAfterCreateOverlay | None = None
@@ -165,6 +166,7 @@ class MainWindow(QMainWindow):
         self.artist_editor.artist_saved.connect(self._on_artist_saved)
         self.list_page.back_clicked.connect(self.close_list)
         self.list_page.album_opened.connect(self.open_album)
+        self.list_page.suggest_requested.connect(lambda: self.open_create_choice(suggesting=True))
         self.list_page.artist_opened.connect(self.open_artist)
         body_layout.addWidget(self.sidebar)
         body_layout.addWidget(self.pages, 1)
@@ -206,7 +208,7 @@ class MainWindow(QMainWindow):
         pre_hide(self._drop_targets)
 
     def _recap_records(self) -> dict[int, list[dict]]:
-        return recap_records(self._recap_directory, STORE.albums, STORE.resolve,
+        return recap_records(self._recap_directory, STORE.library_albums(), STORE.resolve,
                              self._cloud_upload.annual_recaps(), self._cloud_upload.rating_members())
 
     def _refresh_recap_year(self) -> None:
@@ -405,20 +407,21 @@ class MainWindow(QMainWindow):
         self._news_dialog.open()
 
     def start_cloud(self) -> None:
-        if first_start_after_update():
-            # Сначала новости. Окно входа или сравнения откроется после них один раз.
-            self._news_dialog.finished.connect(
-                self._cloud_upload.start_monitoring, Qt.ConnectionType.SingleShotConnection
-            )
+        self._cloud_upload.comparison_finished.connect(
+            self._show_update_news, Qt.ConnectionType.SingleShotConnection
+        )
+        self._cloud_upload.start_monitoring()
+
+    def _show_update_news(self) -> None:
+        if self.isVisible() and first_start_after_update():
             self.open_news()
-        else:
-            self._cloud_upload.start_monitoring()
 
     def _cloud_display_name(self, session: CloudSession) -> str:
         return session.display_name or self._cloud_upload.members().get(session.user_id, "")
 
     def _on_cloud_session_changed(self, session: CloudSession | None) -> None:
         members = self._cloud_upload.rating_members()
+        self.album_page.set_priority_members(members)
         avatars = self._cloud_upload.avatars()
         changed_albums = STORE.update_rater_names(members)
         if changed_albums:
@@ -532,6 +535,7 @@ class MainWindow(QMainWindow):
     def open_album(self, album: Album) -> None:
         self._push_current()
         self.search_panel.hide()
+        self.album_page.set_priority_members(self._cloud_upload.rating_members())
         self.album_page.set_album(album)
         self.pages.setCurrentWidget(self.album_page)
 
@@ -595,9 +599,16 @@ class MainWindow(QMainWindow):
         self._go_back()
 
     # --- Мастер создания альбома (полнооконный оверлей) ---
-    def open_create_choice(self) -> None:
+    def open_create_choice(self, *, suggesting: bool = False) -> None:
         """Открыть ручное создание, импорт по ссылке или поиск в каталоге."""
         self.search_panel.hide()
+        self._choice_proposer = None
+        if suggesting:
+            session = self._cloud_upload.catalog_session()
+            if session is None:
+                self._cloud_upload.open_sign_in()
+                return
+            self._choice_proposer = (session.user_id, self._cloud_display_name(session) or "Участник")
         if self._choice_overlay is None:
             catalog = MusicCatalog(self._cloud_upload.catalog_session, self)
             self._choice_overlay = CreateChoiceOverlay(
@@ -605,17 +616,18 @@ class MainWindow(QMainWindow):
             )
             self._choice_overlay.cloud_sign_in_requested.connect(self._cloud_upload.open_sign_in)
             self._choice_overlay.manual_requested.connect(
-                self.open_create_album
+                lambda: self.open_create_album(proposer=self._choice_proposer)
             )
             self._choice_overlay.album_loaded.connect(self._open_auto_filled)
         self._choice_overlay.open()
 
-    def open_create_album(self) -> None:
+    def open_create_album(self, *, proposer: tuple[str, str] | None = None) -> None:
         self.search_panel.hide()
         if self._overlay is None:
             self._overlay = CreateAlbumOverlay(self, import_progress=self._album_import_progress)
             self._overlay.album_created.connect(self._on_album_created)
-        self._overlay.reset()
+            self._overlay.album_updated.connect(self._on_album_updated)
+        self._overlay.reset(proposer=proposer)
         self._overlay.setGeometry(self.rect())
         self._overlay.show()
         self._overlay.raise_()
@@ -626,7 +638,7 @@ class MainWindow(QMainWindow):
         | YandexMusicAlbum,
     ) -> None:
         """Ссылка загрузилась: мастер с заполненными данными + предупреждение."""
-        self.open_create_album()
+        self.open_create_album(proposer=self._choice_proposer)
         self._overlay.apply_auto_fill(data)
         self._overlay.open_autofill_warning()
 
@@ -652,7 +664,11 @@ class MainWindow(QMainWindow):
     def _delete_selected(self) -> None:
         item, self._pending_delete = self._pending_delete, None
         if isinstance(item, Album):
-            STORE.delete_album(item)
+            try:
+                STORE.delete_album(item)
+            except sqlite3.Error:
+                notify(self, "Не удалось удалить альбом из локальной базы.", KIND_ERROR)
+                return
             self._nav_stack.clear()
             self._show_home()
         elif isinstance(item, Artist):
@@ -706,6 +722,8 @@ class MainWindow(QMainWindow):
         """Оценки сохранены: обновить главную и страницу альбома."""
         self.home_page.refresh()
         self._refresh_recap_year()
+        if self.pages.currentWidget() is self.list_page:
+            self.list_page.show_mode(self.list_page.mode)
         if (
             self.pages.currentWidget() is self.album_page
             and self.album_page.album is album
@@ -774,16 +792,13 @@ class MainWindow(QMainWindow):
             self._backfiller.changed.connect(self.home_page.refresh)
         self._backfiller.start()
 
-    def _on_album_created(self, _album: Album) -> None:
-        """Новый альбом и его исполнители появляются на главной.
-
-        Сразу (не дожидаясь следующего запуска) запускается фоновая
-        дозагрузка ФОТО новых исполнителей, затем появляется окно
-        «Вы успешно создали альбом, хотите оценить его сейчас?».
-        """
+    def _on_album_created(self, album: Album) -> None:
         self.home_page.refresh()
         self._start_art_backfill()
-        self._offer_rate_after_create(_album)
+        if album.recommendation:
+            self.list_page.show_mode(MODE_SUGGESTIONS)
+        else:
+            self._offer_rate_after_create(album)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -812,6 +827,8 @@ class MainWindow(QMainWindow):
         if self._rate_overlay is not None:
             self._rate_overlay._close_player()
         super().closeEvent(event)
+        if event.isAccepted():
+            self._cloud_upload.stop_monitoring()
 
     # --- Анимация открытия (Task 31) ---------------------------------------
     def showEvent(self, event) -> None:

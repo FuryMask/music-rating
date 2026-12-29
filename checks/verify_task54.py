@@ -25,7 +25,7 @@ from app import theme
 from app.models import AlbumDraft, TrackDraft
 from app.services.updates import Release, ReleaseNews, Updates, find_update, first_start_after_update
 from app.store import DATA_DIR, STORE, MusicStore
-from app.services.cloud_library import CloudSession
+from app.services.cloud_library import CloudError, CloudSession
 from app.services.windows_credentials import protect_secret
 from app.ui.dialogs.cloud_upload_dialog import CloudUploadDialog
 from app.ui.main_window import MainWindow
@@ -140,7 +140,7 @@ class ReleaseTest(unittest.TestCase):
             finally:
                 current._conn.close()
 
-    def test_news_open_once_before_cloud_after_upgrade(self) -> None:
+    def test_news_open_once_after_cloud_comparison(self) -> None:
         settings = QSettings(QSettings.defaultFormat(), QSettings.Scope.UserScope,
                              "Music Rating", "Music Rating")
         settings.remove("news/lastVersion")
@@ -155,13 +155,23 @@ class ReleaseTest(unittest.TestCase):
         self.addCleanup(window.close)
         window.show()
         dialog = window._news_dialog
-        with patch.object(window._cloud_upload, "start_monitoring") as monitor:
+        cloud = window._cloud_upload
+        empty = {"revision": "0", "members": [], "shared": [], "personal": []}
+        with (patch.object(cloud, "poll"),
+              patch.object(cloud._cloud, "shared_status", return_value=empty)):
             window.start_cloud()
+            self.assertTrue(cloud.isVisible())
+            self.assertIs(cloud.pages.currentWidget(), cloud.sign_in)
+            self.assertFalse(dialog.isVisible())
+            cloud._authenticated(CloudSession("test-id", "token"))
+            self._wait_for_title(cloud, "Базы совпадают")
+            self.assertFalse(dialog.isVisible())
+            self.assertEqual(settings.value("news/lastVersion"), "1.0.0")
+            cloud.fetch_close_button.click()
             QTest.qWait(20)
             self.assertTrue(dialog.isVisible())
             self.assertTrue(window._any_overlay_visible())
-            self.assertFalse(window._cloud_upload.isVisible())
-            monitor.assert_not_called()
+            self.assertFalse(cloud.isVisible())
             self.assertEqual(settings.value("news/lastVersion"), VERSION)
             self.assertFalse(first_start_after_update())
             window.resize(980, 670)
@@ -170,11 +180,61 @@ class ReleaseTest(unittest.TestCase):
             self.assertLessEqual((dialog.card.geometry().center() - dialog.rect().center()).manhattanLength(), 2)
             QTest.keyClick(dialog, Qt.Key.Key_Escape)
             self.assertFalse(dialog.isVisible())
-            monitor.assert_called_once()
+            cloud.compare()
+            self._wait_for_title(cloud, "Базы совпадают")
+            cloud.fetch_close_button.click()
+            QTest.qWait(20)
+            self.assertFalse(dialog.isVisible())
             window.sidebar.btn_news.click()
             self.assertTrue(dialog.isVisible())
             dialog.close_button.click()
-            monitor.assert_called_once()
+            self.assertFalse(cloud.isVisible())
+
+    def _wait_for_title(self, dialog, title):
+        for _ in range(150):
+            if dialog.isVisible() and dialog.confirm_title.text() == title:
+                return
+            QTest.qWait(20)
+        self.fail(f"Ожидалось «{title}», открыто «{dialog.confirm_title.text()}»")
+
+    def test_news_wait_for_retry_sign_in_and_download(self) -> None:
+        window = MainWindow()
+        self.addCleanup(window.close)
+        window.show()
+        cloud = window._cloud_upload
+        news = window._news_dialog
+        cloud._save_session(CloudSession("test-id", "token"))
+        different = {"members": [], "personal": [], "shared": [
+            {"kind": "artist", "item_id": "Test", "payload": {"name": "Test"}},
+        ]}
+        with (patch("app.ui.main_window.first_start_after_update", return_value=True) as updated,
+              patch.object(cloud, "poll"),
+              patch.object(cloud._cloud, "shared_status", side_effect=[
+                  CloudError("Сеанс истёк", expired=True), different, different,
+              ]), patch.object(STORE, "apply_cloud_library") as saved):
+            window.start_cloud()
+            self._wait_for_title(cloud, "Не удалось сравнить базы")
+            self.assertFalse(news.isVisible())
+            cloud.fetch_retry_button.click()
+            QTest.qWait(20)
+            self.assertIs(cloud.pages.currentWidget(), cloud.sign_in)
+            self.assertFalse(news.isVisible())
+            cloud._authenticated(CloudSession("test-id", "new-token"))
+            self._wait_for_title(cloud, "Базы не совпадают")
+            cloud.fetch_preview_button.click()
+            self.assertTrue(cloud.fetch_tree.isVisible())
+            updated.assert_not_called()
+            cloud.fetch_download_button.click()
+            self.assertFalse(news.isVisible())
+            for _ in range(150):
+                if news.isVisible():
+                    break
+                QTest.qWait(20)
+            saved.assert_called_once()
+            updated.assert_called_once()
+            self.assertFalse(cloud.isVisible())
+            self.assertTrue(news.isVisible())
+            news.close_button.click()
 
     def test_news_reads_only_requested_pages_in_version_order(self) -> None:
         with tempfile.TemporaryDirectory() as folder, patch("app.services.updates.NEWS_DIR", Path(folder)):

@@ -50,6 +50,7 @@ class CoverView(QWidget):
         self._color = QColor(color)
         self._camera = camera
         self._radius = radius
+        self._red_glow = False
         self._photo: QPixmap | None = None       # оригинал
         self._photo_square: QPixmap | None = None  # кроп под квадрат
         self._outline = 0.0                      # сила белой обводки 0..1
@@ -57,6 +58,11 @@ class CoverView(QWidget):
         self._scaled_key: tuple | None = None    # (w, h, dpr, id кропа)
 
     # --- Публичное API ---
+    def set_red_glow(self, enabled: bool) -> None:
+        if self._red_glow != enabled:
+            self._red_glow = enabled
+            self.update()
+
     def set_outline(self, value: float) -> None:
         """Сила ховер-обводки (0..1); заодно задаёт приближение картинки."""
         self._outline = max(0.0, min(1.0, value))
@@ -111,6 +117,15 @@ class CoverView(QWidget):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
         rect = QRectF(self.rect())
+        if self._red_glow:
+            # Рисуем внутри границ виджета, чтобы эффект не срезали соседние карточки.
+            painter.setPen(Qt.PenStyle.NoPen)
+            for inset, alpha in enumerate((3, 7, 13, 20, 32, 46, 64)):
+                radius = self._radius + 7 - inset
+                painter.setBrush(QColor(255, 36, 54, alpha))
+                painter.drawRoundedRect(rect.adjusted(inset, inset, -inset, -inset), radius, radius)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            rect.adjust(7, 7, -7, -7)
         path = QPainterPath()
         path.addRoundedRect(rect, self._radius, self._radius)
         painter.setClipPath(path)

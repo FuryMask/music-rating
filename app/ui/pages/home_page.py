@@ -111,12 +111,14 @@ class HomePage(SmoothScrollArea):
         входят поля, влияющие на внешний вид: название, обложка, оценка,
         дата оценки, авторы альбома, имя/фото/аватар исполнителя.
         """
+        # При импорте и синхронизации объекты могут замениться без изменения
+        # подписей. Карточка передаёт объект при клике, поэтому важна и ссылка.
         albums = tuple(
-            (a.id, a.title, a.rating, a.rated_at, a.cover_path, tuple(a.artist_names))
-            for a in STORE.albums
+            (id(a), a.id, a.title, a.rating, a.rated_at, a.cover_path, tuple(a.artist_names))
+            for a in STORE.library_albums()
         )
         artists = tuple(
-            (a.name, a.genre, a.photo_path, a.avatar_path)
+            (id(a), a.name, a.genre, a.photo_path, a.avatar_path)
             for a in STORE.artists
         )
         return albums, artists
@@ -126,9 +128,10 @@ class HomePage(SmoothScrollArea):
         signature = self._data_signature()
         if not force and signature == self._signature:
             return  # ничего не поменялось — карточки уже актуальны
-        rated = [a for a in STORE.albums if a.rating is not None]
+        albums = STORE.library_albums()
+        rated = [a for a in albums if a.rating is not None]
         self._recent_albums = sorted(rated, key=lambda a: a.rated_at or "", reverse=True)
-        unrated = [a for a in reversed(STORE.albums) if a.rating is None]
+        unrated = [a for a in reversed(albums) if a.rating is None]
         # «Исполнители» — новее — раньше
         artists = list(reversed(STORE.artists))
 
@@ -147,7 +150,8 @@ class HomePage(SmoothScrollArea):
         count = min(capacity, len(self._recent_albums))
         if force or count != self._recent_count:
             self._recent_count = count
-            self.section_recent.set_cards([self._album_card(album) for album in self._recent_albums[:count]])
+            recent = sorted(self._recent_albums[:count], key=lambda a: a.pinned_last)
+            self.section_recent.set_cards([self._album_card(album) for album in recent])
 
     def _album_card(self, album: Album) -> AlbumCard:
         card = AlbumCard(album)
@@ -155,6 +159,7 @@ class HomePage(SmoothScrollArea):
         return card
 
     def _album_cards(self, albums: list[Album], mode: str) -> list[QWidget]:
+        albums.sort(key=lambda a: a.pinned_last)
         cards: list[QWidget] = [self._album_card(album) for album in albums[:ROW_CAP]]
         if len(albums) > ROW_CAP:
             tile = ViewAllTile()

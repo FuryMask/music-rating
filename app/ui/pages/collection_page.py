@@ -25,20 +25,18 @@ from PySide6.QtWidgets import (
 from app.models import Album, Artist, release_type_label
 from app.store import STORE
 from app.ui.pages.album_detail import BackButton
-from app.ui.widgets.album_card import CARD_HEIGHT, CARD_SIZE, AlbumCard
+from app.ui.widgets.album_card import CARD_HEIGHT, CARD_SIZE, GRID_MARGIN_X, GRID_MARGIN_Y, AlbumCard
 from app.ui.widgets.artist_card import ArtistCard
 from app.ui.widgets.collection_filters import CollectionFilters
 from app.ui.widgets.drop_animation import (
     CARD_OFFSET, CARD_REVEAL_MS, queue_card_entrance, queue_drop_in,
 )
 from app.ui.widgets.flow_layout import FlowLayout
+from app.ui.widgets.hoverable import HoverButton
 from app.ui.widgets.motion import SmoothScrollArea, reduced_motion
 
-GRID_MARGIN = 8     # запас сетки карточек под ховер-увеличение
-GRID_MARGIN_TOP = 12  # сверху больше: карточка растёт вверх на ~11px
-                      # (10 % от высоты 228), при 8px край «пропадал»
-
 MODE_RECENT = "recent"
+MODE_SUGGESTIONS = "suggestions"
 MODE_RATED = "rated"
 MODE_UNRATED = "unrated"
 MODE_ALBUMS = "albums"
@@ -46,6 +44,7 @@ MODE_ARTISTS = "artists"
 
 MODE_TITLES = {
     MODE_RECENT: "Недавно оценённые",
+    MODE_SUGGESTIONS: "Стоит оценить",
     MODE_RATED: "Оценённые альбомы",
     MODE_UNRATED: "Неоценённые альбомы",
     MODE_ALBUMS: "Альбомы",
@@ -141,6 +140,7 @@ class CollectionPage(SmoothScrollArea):
 
     back_clicked = Signal()
     album_opened = Signal(object)   # Album — клик по карточке альбома
+    suggest_requested = Signal()
     artist_opened = Signal(object)  # Artist — клик по карточке исполнителя
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -185,7 +185,7 @@ class CollectionPage(SmoothScrollArea):
         self.grid_holder = QWidget(container)
         self.grid = _CardGrid(self.grid_holder, spacing=16)
         self.grid.setContentsMargins(
-            GRID_MARGIN, GRID_MARGIN_TOP, GRID_MARGIN, 0
+            GRID_MARGIN_X, GRID_MARGIN_Y, GRID_MARGIN_X, GRID_MARGIN_Y
         )
         root.addWidget(self.grid_holder)
 
@@ -195,11 +195,26 @@ class CollectionPage(SmoothScrollArea):
 
         root.addStretch(1)
 
+        self.btn_suggest = HoverButton("Предложить", self)
+        self.btn_suggest.setObjectName("primaryButton")
+        self.btn_suggest.clicked.connect(self.suggest_requested.emit)
+        self.btn_suggest.hide()
+
+    def _position_suggest_button(self) -> None:
+        button = self.btn_suggest
+        button.adjustSize()
+        button.move((self.width() - button.width()) // 2, self.height() - button.height() - 16)
+
     # --- Режимы ---
     def show_mode(self, mode: str) -> None:
         """Обновить содержимое и восстановить выбор для этого раздела."""
         self._selection[self.mode] = (self.filters.values(), self.filters.toggle.isChecked())
         self.mode = mode
+        suggesting = mode == MODE_SUGGESTIONS
+        self.btn_suggest.setVisible(suggesting)
+        self.setViewportMargins(0, 0, 0, self.btn_suggest.sizeHint().height() + 30 if suggesting else 0)
+        if suggesting:
+            self._position_suggest_button()
         self.lbl_title.setText(MODE_TITLES.get(mode, ""))
         for row in self._entries:
             if row.card is not None:
@@ -213,7 +228,8 @@ class CollectionPage(SmoothScrollArea):
                 genre = artist.genre or STORE.discography_genre(albums)
                 self._entries.append(_Entry(artist, genre, STORE.discography_rating(albums), albums))
         else:
-            albums = STORE.albums
+            albums = ([a for a in STORE.albums if a.recommendation] if suggesting
+                      else STORE.library_albums())
             if mode in (MODE_RECENT, MODE_RATED):
                 albums = [a for a in albums if a.rating is not None]
             elif mode == MODE_UNRATED:
@@ -232,7 +248,7 @@ class CollectionPage(SmoothScrollArea):
     def _filter_fields(self):
         genres = _choices((row.genre for row in self._entries), "Все жанры", "Без жанра")
         fields = [("genre", "Основной жанр" if self.mode == MODE_ARTISTS else "Жанр", genres)]
-        if self.mode != MODE_UNRATED:
+        if self.mode not in (MODE_UNRATED, MODE_SUGGESTIONS):
             ratings = [("all", "Все оценки")]
             if self.mode in (MODE_ALBUMS, MODE_ARTISTS):
                 ratings.extend([("rated", "С оценкой"), ("unrated", "Без оценки")])
@@ -255,6 +271,9 @@ class CollectionPage(SmoothScrollArea):
 
     def _sort_options(self):
         default = "По дате оценки" if self.mode == MODE_RECENT else "По дате добавления"
+        if self.mode == MODE_SUGGESTIONS:
+            return [("default", "Приоритет ↑"), ("descending", "Приоритет ↓"),
+                    ("date", default), ("name", "По алфавиту"), ("year", "По году выпуска")]
         options = [("default", default), ("name", "По алфавиту")]
         if self.mode != MODE_UNRATED:
             options.extend([("high", "Оценка ↓"), ("low", "Оценка ↑")])
@@ -267,9 +286,16 @@ class CollectionPage(SmoothScrollArea):
     def _render_results(self) -> bool:
         """Обновить счётчик и проверить, изменились ли состав или порядок выдачи."""
         selected = self.filters.values()
-        rows = [row for row in self._entries if row.matches(selected)]
+        rows, pinned = [], []
+        for row in self._entries:
+            if isinstance(row.item, Album) and row.item.pinned_last:
+                pinned.append(row)
+            elif row.matches(selected):
+                rows.append(row)
         order = selected.get("sort")
-        if order == "name":
+        if self.mode == MODE_SUGGESTIONS and order in (None, "default", "descending"):
+            rows.sort(key=lambda row: row.item.recommendation.average, reverse=order == "descending")
+        elif order == "name":
             rows.sort(key=lambda row: _key(row.item.name if self.mode == MODE_ARTISTS else row.item.title))
         elif order in ("high", "low"):
             direction = -1 if order == "high" else 1
@@ -279,8 +305,10 @@ class CollectionPage(SmoothScrollArea):
         elif order == "year":
             rows.sort(key=lambda row: row.item.year.strip(), reverse=True)
 
+        rows.extend(pinned)
         self.filters.show_count(len(rows), len(self._entries))
-        self.lbl_empty.setText("Ничего не найдено" if self._entries else "Пока пусто")
+        empty = "Пока нет предложений" if self.mode == MODE_SUGGESTIONS else "Пока пусто"
+        self.lbl_empty.setText("Ничего не найдено" if self._entries else empty)
         if rows == self._rows and self.grid.count():
             return False
         self._rows = rows
@@ -347,7 +375,10 @@ class CollectionPage(SmoothScrollArea):
     def play_drop_animation(self) -> None:
         """Заголовок и фильтры появляются вместе, видимые карточки — каскадом."""
         if not reduced_motion():
-            queue_drop_in(self, [self.btn_back, self.lbl_title, self.filters],
+            controls = [self.btn_back, self.lbl_title, self.filters]
+            if self.mode == MODE_SUGGESTIONS:
+                controls.append(self.btn_suggest)
+            queue_drop_in(self, controls,
                           ms=CARD_REVEAL_MS, offset=CARD_OFFSET, block_container=self.filters)
         self._reveal_cards()
 
@@ -357,6 +388,8 @@ class CollectionPage(SmoothScrollArea):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        if self.mode == MODE_SUGGESTIONS:
+            self._position_suggest_button()
         self._ensure_cards()
 
     def scrollContentsBy(self, dx: int, dy: int) -> None:

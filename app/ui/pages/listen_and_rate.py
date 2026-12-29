@@ -903,6 +903,7 @@ class ListenAndRatePage(QWidget):
         self._album = album
         self._autoplay_album = album.title
         self._queue = []
+        self.cover.set_red_glow(album.pinned_last)
         self.cover.set_placeholder(album.cover_letter, album.cover_color)
         path = STORE.resolve(album.cover_path)
         if path is not None:

@@ -24,7 +24,7 @@ from PySide6.QtWidgets import QLabel, QWidget
 
 from app.models import Album
 from app.store import STORE
-from app.theme import rating_color
+from app.theme import ACCENT, rating_color
 from app.ui.widgets import art_cache
 from app.ui.widgets.cover_view import CoverView
 from app.ui.widgets.hoverable import Hoverable
@@ -34,6 +34,10 @@ COVER_RADIUS = 16    # скругление углов обложки
 TITLE_HEIGHT = 40    # запас под 2 строки названия
 RATING_HEIGHT = 18
 CARD_HEIGHT = CARD_SIZE + 8 + TITLE_HEIGHT + 2 + RATING_HEIGHT  # 228
+
+# Карточка растёт относительно центра на 10% при наведении.
+GRID_MARGIN_X = 8
+GRID_MARGIN_Y = 12
 
 TITLE_COLOR = "#e8e8ee"
 TITLE_COLOR_HOVER = "#ffffff"
@@ -55,6 +59,7 @@ class AlbumCard(Hoverable, QWidget):
             self, letter=album.cover_letter,
             color=album.cover_color, radius=COVER_RADIUS,
         )
+        self.cover.set_red_glow(album.pinned_last)
         pixmap = art_cache.load_pixmap(STORE.resolve(album.cover_path))
         if pixmap is not None:
             self.cover.set_photo(pixmap)
@@ -64,16 +69,16 @@ class AlbumCard(Hoverable, QWidget):
         self.title.setWordWrap(True)
         self.title.setStyleSheet(f"color: {TITLE_COLOR};")
 
-        self.rating = QLabel(album.rating_text, self)
+        suggestion = album.recommendation
+        caption = f"Приоритет {suggestion.display_priority}" if suggestion else album.rating_text
+        self.rating = QLabel(caption, self)
         self.rating.setObjectName("albumRating")
-        # Цвет оценки по шкале: красный/жёлтый/зелёный/голубовато-синий
-        self.rating.setStyleSheet(
-            f"color: {rating_color(album.rating)};"
-        )
-        # Текст сдвинут внутрь «пилюли», которую рисует paintEvent;
-        # у неоценённого альбома пилюли нет — «—» просто приглушённая
+        self._badge_color = ACCENT if suggestion else rating_color(album.rating)
+        self.rating.setStyleSheet(f"color: {self._badge_color};")
+        if suggestion:
+            self.rating.setToolTip(f"Предлагает {suggestion.author_name}")
         self.rating.setContentsMargins(
-            BADGE_PAD_X if album.rating is not None else 0, 0, 0, 0
+            BADGE_PAD_X if suggestion or album.rating is not None else 0, 0, 0, 0
         )
 
         # Обводку рисует CoverView (ребёнок), поэтому на себе не рисуем
@@ -110,7 +115,8 @@ class AlbumCard(Hoverable, QWidget):
         w = self.width()
         self.cover.setGeometry(0, 0, w, w)  # квадратная обложка
         self.title.setGeometry(0, w + 8, w, TITLE_HEIGHT)
-        self.rating.setGeometry(0, w + 8 + TITLE_HEIGHT + 2, w, RATING_HEIGHT)
+        badge_y = min(w + 8 + TITLE_HEIGHT + 2, self.height() - RATING_HEIGHT)
+        self.rating.setGeometry(0, badge_y, w, RATING_HEIGHT)
 
     # --- «Пилюля» оценки ------------------------------------------------
     def paintEvent(self, event) -> None:
@@ -120,9 +126,9 @@ class AlbumCard(Hoverable, QWidget):
     def _paint_rating_badge(self) -> None:
         """Скруглённая плашка под оценкой (цвет — по шкале, с альфой)."""
         text = self.rating.text()
-        if not text or self.album.rating is None:
+        if not text or (self.album.rating is None and not self.album.recommendation):
             return
-        color = QColor(rating_color(self.album.rating))
+        color = QColor(self._badge_color)
         metrics = QFontMetrics(self.rating.font())
         width = min(
             self.width(),

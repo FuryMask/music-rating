@@ -34,7 +34,7 @@ from app.store import STORE
 from app.theme import rating_color
 from app.ui.pages.album_detail import BackButton
 from app.ui.widgets import art_cache
-from app.ui.widgets.album_card import AlbumCard
+from app.ui.widgets.album_card import GRID_MARGIN_X, GRID_MARGIN_Y, AlbumCard
 from app.ui.widgets.cover_view import CoverView
 from app.ui.widgets.drop_animation import queue_drop_in
 from app.ui.widgets.flow_layout import FlowLayout
@@ -42,9 +42,6 @@ from app.ui.widgets.hoverable import HoverButton
 from app.ui.widgets.motion import SmoothScrollArea
 
 PHOTO_SIZE = 200        # сторона круглого фото артиста
-GRID_MARGIN = 8         # запас сетки карточек под ховер-увеличение
-GRID_MARGIN_TOP = 12    # сверху больше: карточка растёт вверх на ~11px
-                        # (10 % от высоты 228), при 8px край «пропадал»
 
 
 class ArtistDetailPage(SmoothScrollArea):
@@ -133,7 +130,7 @@ class ArtistDetailPage(SmoothScrollArea):
         self.grid_holder = QWidget(container)
         self.grid = FlowLayout(self.grid_holder, spacing=16)
         self.grid.setContentsMargins(
-            GRID_MARGIN, GRID_MARGIN_TOP, GRID_MARGIN, 0
+            GRID_MARGIN_X, GRID_MARGIN_Y, GRID_MARGIN_X, GRID_MARGIN_Y
         )
         root.addWidget(self.grid_holder)
 
@@ -213,7 +210,7 @@ class ArtistDetailPage(SmoothScrollArea):
             return
 
         self.lbl_empty.hide()
-        for album in albums:
+        for album in sorted(albums, key=lambda a: a.pinned_last):
             card = AlbumCard(album)
             card.clicked.connect(self.album_opened.emit)
             # Явный show(): см. комментарий в collection_page._fill

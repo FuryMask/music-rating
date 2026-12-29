@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from uuid import UUID
 
-from app.models import Album, AlbumRatings, Artist, ArtistDraft, TrackDraft
+from app.models import Album, AlbumRatings, Artist, ArtistDraft, Recommendation, TrackDraft
 from app.services.cloud_library import CloudError, LibraryItem, profile_avatar_data, snapshot_library
 from app.services.rater_identity import merge_rater_columns, resolve_rater
 from app.store import COVERS_DIR
@@ -195,9 +195,60 @@ def unconfirmed_removals(removals, album_ids, members, receipts) -> dict:
     return dict(pending)
 
 
+def _remember_priorities(receipts: dict[str, str], item: LibraryItem) -> None:
+    if item.kind == "album" and (proposal := Recommendation.from_payload(item.payload.get("recommendation"))):
+        receipts[f"priorities:{item.item_id}"] = json.dumps(proposal.priorities, sort_keys=True)
+
+
+def _merge_proposal(local: LibraryItem, remote: LibraryItem, previous: dict[str, str]) -> LibraryItem:
+    """Сохранить изменённые здесь ячейки, остальные взять с сервера."""
+    ours = Recommendation.from_payload(local.payload.get("recommendation"))
+    theirs = Recommendation.from_payload(remote.payload.get("recommendation"))
+    if not ours or not theirs:
+        # После оценки предложение нельзя восстановить запоздавшим голосом.
+        return remote if not theirs else local
+    try:
+        before = json.loads(previous.get(f"priorities:{local.item_id}", "{}"))
+    except (ValueError, TypeError):
+        before = {}
+    if not isinstance(before, dict):
+        before = {}
+    votes = dict(theirs.priorities)
+    for member in before.keys() | ours.priorities.keys():
+        value = ours.priorities.get(member)
+        if value == before.get(member):
+            continue
+        if value is not None:
+            votes[member] = value
+        elif member != theirs.author_id:
+            votes.pop(member, None)
+    # Правка только приоритета не должна откатывать чужие изменения треклиста.
+    original = {**local.payload, "recommendation": {**ours.payload(), "priorities": before}}
+    base = remote if _digest(original) == previous.get(local.key) else local
+    proposal = replace(theirs, priorities=votes)
+    return replace(base, label=local.label, payload={**base.payload, "recommendation": proposal.payload()})
+
+
+def _download_target(existing: LibraryItem | None, incoming: LibraryItem, incoming_digest: str,
+                     previous: dict[str, str]) -> LibraryItem | None:
+    """Вернуть итоговую запись, исходный объект без изменений или None при конфликте."""
+    if existing is None:
+        return incoming
+    digest = record_hash(existing)
+    if digest == incoming_digest:
+        return existing
+    if existing.kind == "album" and (existing.payload.get("recommendation") or incoming.payload.get("recommendation")):
+        merged = _merge_proposal(existing, incoming, previous)
+        return existing if record_hash(merged) == digest else merged
+    if _has_local_change(digest, previous.get(incoming.key)):
+        return None
+    return incoming
+
+
 def upload_plan(store, status: dict, previous: dict[str, str], *, removals: dict | None = None):
     remote_items = _rows(status["shared"])
     remote = {item.key: record_hash(item) for item in remote_items}
+    remote_albums = {item.key: item for item in remote_items if item.kind == "album"}
     remote_ratings = {item.key: item.payload["scores"] for item in remote_items if item.kind == "rating"}
     album_ids = _album_ids(store, remote_items)
     tracks = {album_ids[album.id]: set(_track_keys(track.title for track in album.tracks)) for album in store.albums}
@@ -211,8 +262,16 @@ def upload_plan(store, status: dict, previous: dict[str, str], *, removals: dict
         digest = record_hash(item)
         if remote.get(item.key) == digest:
             acknowledged[item.key] = digest
+            _remember_priorities(acknowledged, item)
         elif previous.get(item.key) != digest:
+            local = item
+            if item.kind == "album" and item.payload.get("recommendation") and item.key in remote_albums:
+                item = _merge_proposal(local, remote_albums[item.key], previous)
+                if record_hash(item) == remote[item.key]:
+                    continue
+            # В локальное подтверждение попадают только уже виденные голоса.
             sent_hashes[item.key] = digest
+            _remember_priorities(sent_hashes, local)
             if item.kind == "rating" and item.key in remote_ratings:
                 keys = tracks[item.payload["album_id"]]
                 scores = {key: value for key, value in remote_ratings[item.key].items() if key not in keys}
@@ -266,7 +325,8 @@ def _local_date(timestamp: str) -> str:
     return date.isoformat(timespec="seconds")
 
 
-def _library_records(store, status: dict, members: dict[str, str], removals: dict | None):
+def _library_records(store, status: dict, members: dict[str, str], previous: dict[str, str],
+                     removals: dict | None):
     shared = {item.key: item for item in _rows(status["shared"])}
     remote = {item.key: item for item in _personal_items(status["personal"], members, shared.values())}
     remote.update(shared)
@@ -276,6 +336,31 @@ def _library_records(store, status: dict, members: dict[str, str], removals: dic
     local = {item.key: item for item in shared_items(store, members, album_ids)}
     for _, _, item in _removed_columns(removals or {}, album_ids, members):
         local.setdefault(item.key, item)
+    # Оценки старых редакций остаются в облаке. При сравнении и скачивании
+    # учитываем только треки, которые попадут в итоговый список этого альбома.
+    visible = {}
+    for key, item in remote.items():
+        if item.kind != "rating":
+            continue
+        album_id = item.payload["album_id"]
+        if album_id not in visible:
+            album_key = f"album:{album_id}"
+            album = remote.get(album_key)
+            existing = local.get(album_key)
+            if existing and album and existing.payload.get("recommendation"):
+                album = _merge_proposal(existing, album, previous)
+            elif existing and (not album or _has_local_change(record_hash(existing), previous.get(album_key))):
+                album = existing
+            if album is None:
+                visible[album_id] = set()
+            else:
+                excluded = set(album.payload.get("excluded_tracks") or ())
+                keys = _track_keys(track["title"] for track in album.payload["tracks"])
+                visible[album_id] = {k for i, k in enumerate(keys) if i not in excluded}
+        scores = item.payload["scores"]
+        filtered = {k: v for k, v in scores.items() if k in visible[album_id]}
+        if len(filtered) != len(scores):
+            remote[key] = replace(item, payload={**item.payload, "scores": filtered})
     return shared, remote, album_ids, local
 
 
@@ -285,14 +370,14 @@ def _has_local_change(local_digest: str | None, previous_digest: str | None) -> 
 
 def comparison_items(store, status: dict, members: dict[str, str], previous: dict[str, str],
                      *, removals: dict | None = None) -> list[LibraryItem]:
-    _, remote, _, local = _library_records(store, status, members, removals)
+    _, remote, _, local = _library_records(store, status, members, previous, removals)
     albums = {item.item_id: item.payload["title"] for item in [*local.values(), *remote.values()]
               if item.kind == "album"}
     differences = []
     for key, item in remote.items():
         existing = local.get(key)
-        local_digest = record_hash(existing) if existing is not None else None
-        if local_digest == record_hash(item) or _has_local_change(local_digest, previous.get(key)):
+        target = _download_target(existing, item, record_hash(item), previous)
+        if target is None or target is existing:
             continue
         if item.kind == "rating":
             if existing is None and not item.payload["scores"]:
@@ -315,22 +400,25 @@ def comparison_items(store, status: dict, members: dict[str, str], previous: dic
 def download_plan(cloud, session, store, status: dict, previous: dict[str, str], *,
                   removals: dict | None = None, progress=None):
     members = member_names(status)
-    shared, remote, album_ids, local = _library_records(store, status, members, removals)
+    shared, remote, album_ids, local = _library_records(store, status, members, previous, removals)
     accepted = {}
     next_baseline = dict(previous)
     skipped = 0
     for key, item in remote.items():
         personal = key not in shared
-        digest = record_hash(item)
         existing = local.get(key)
-        local_digest = record_hash(existing) if existing is not None else None
-        if local_digest != digest and _has_local_change(local_digest, previous.get(key)):
+        digest = record_hash(item)
+        target = _download_target(existing, item, digest, previous)
+        if target is None:
             skipped += 1
             continue
         if not personal:
             next_baseline[key] = digest
-        if item.kind == "rating" or local_digest != digest:
+            _remember_priorities(next_baseline, item)
+        if item.kind == "rating":
             accepted[key] = item, personal
+        elif target is not existing:
+            accepted[key] = target, personal
 
     albums = {album_ids[album.id]: album for album in reversed(store.albums)}
     artists = {artist.name: artist for artist in store.artists}
@@ -359,6 +447,7 @@ def download_plan(cloud, session, store, status: dict, previous: dict[str, str],
                 cover_path=cover if not personal else cover or (old.cover_path if old else None),
                 created_at=old.created_at if old else _local_date(data.get("created_at") or item.updated_at),
                 artist_names=list(data["artists"]), tracks=tracks,
+                recommendation=Recommendation.from_payload(data.get("recommendation")),
                 excluded_tracks={index for index in data.get("excluded_tracks") or ()
                                  if type(index) is int and 0 <= index < len(tracks)},
                 release_type=(str(data.get("release_type") or "").strip()[:80] or (old.release_type if old else "")))
@@ -372,10 +461,6 @@ def download_plan(cloud, session, store, status: dict, previous: dict[str, str],
         columns = [item.payload for item in rating_items if item.payload["scores"]]
         if rating_items:
             keys = _track_keys(track.title for track in album.tracks)
-            for item in rating_items:
-                if item.key in shared and item.key in accepted:
-                    visible = {key: float(item.payload["scores"][key]) for key in keys if key in item.payload["scores"]}
-                    next_baseline[item.key] = _digest(visible)
             ratings = AlbumRatings(
                 rater_names=[members.get(column["rater_key"], column["name"]) for column in columns],
                 rater_ids=[None if column["rater_key"].startswith("local-") else column["rater_key"]
@@ -393,6 +478,8 @@ def download_plan(cloud, session, store, status: dict, previous: dict[str, str],
         elif not album.excluded_tracks and (summary := accepted.get(f"summary:{album_id}")) is not None:
             albums[album_id] = replace(album, rating=summary[0].payload["average"],
                                        rated_at=_local_date(summary[0].updated_at) or album.rated_at)
+        if albums[album_id].rating is not None and albums[album_id].recommendation:
+            albums[album_id] = replace(albums[album_id], recommendation=None)
         if f"album:{album_id}" in shared and not albums[album_id].cloud_id:
             albums[album_id] = replace(albums[album_id], cloud_id=album_id)
     imported_ids = {album.id: album for album in albums.values()}
