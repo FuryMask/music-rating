@@ -145,9 +145,9 @@ class UserStats:
 
     favorite_album — (название, средняя оценка пользователя этому
     альбому); favorite_artist — (имя, средняя оценка пользователя
-    его трекам). least_favorite_* — зеркальные «нелюбимые»: самые
+    его альбомам без синглов). least_favorite_* — зеркальные «нелюбимые»: самые
     низкие средние по тем же правилам (при равенстве — оценённый
-    позже / больше треков / алфавитно). favorite_rating — оценка,
+    позже / больше альбомов / алфавитно). favorite_rating — оценка,
     которую пользователь ставит ЧАЩЕ ВСЕГО (при равенстве частоты —
     бо́льшее значение). Средние — как всюду в приложении: по
     заполненным клеткам и максимум 10. None — пока нет ни одной
@@ -161,6 +161,8 @@ class UserStats:
     favorite_rating: float | None = None    # самая частая оценка
     least_favorite_album: tuple[str, float] | None = None
     least_favorite_artist: tuple[str, float] | None = None
+    favorite_rating_count: int = 0
+    track_count: int = 0
 
 
 @dataclass
@@ -338,6 +340,22 @@ class Album:
     release_type: str = ""
     excluded_tracks: set[int] = field(default_factory=set)
     recommendation: Recommendation | None = None
+
+    def member_scores(self, user_id: str, display_name: str) -> dict[int, float]:
+        """Личные оценки по номерам треков, с приоритетом привязки к аккаунту."""
+        ratings = self.ratings
+        if not ratings:
+            return {}
+        column = next((i for i in range(len(ratings.rater_names))
+                       if user_id and ratings.rater_id(i) == user_id), None)
+        if column is None and display_name.strip():
+            key = display_name.strip().casefold()
+            column = next((i for i, name in enumerate(ratings.rater_names)
+                           if not ratings.rater_id(i) and name.strip().casefold() == key), None)
+        if column is None:
+            return {}
+        return {i: row[column] for i, row in enumerate(ratings.values)
+                if i not in self.excluded_tracks and column < len(row) and row[column] is not None}
 
     @property
     def pinned_last(self) -> bool:

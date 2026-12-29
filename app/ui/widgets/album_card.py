@@ -50,7 +50,7 @@ class AlbumCard(Hoverable, QWidget):
 
     clicked = Signal(object)  # Album этой карточки
 
-    def __init__(self, album: Album, parent: QWidget | None = None) -> None:
+    def __init__(self, album: Album, parent: QWidget | None = None, *, personal_rating: float | None = None) -> None:
         super().__init__(parent)
         self.album = album
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -70,15 +70,18 @@ class AlbumCard(Hoverable, QWidget):
         self.title.setStyleSheet(f"color: {TITLE_COLOR};")
 
         suggestion = album.recommendation
-        caption = f"Приоритет {suggestion.display_priority}" if suggestion else album.rating_text
+        self._score = album.rating if personal_rating is None else personal_rating
+        caption = f"{self._score:.1f}" if self._score is not None else "—"
+        if suggestion:
+            caption = f"Приоритет {suggestion.display_priority}"
         self.rating = QLabel(caption, self)
         self.rating.setObjectName("albumRating")
-        self._badge_color = ACCENT if suggestion else rating_color(album.rating)
+        self._badge_color = ACCENT if suggestion else rating_color(self._score)
         self.rating.setStyleSheet(f"color: {self._badge_color};")
         if suggestion:
             self.rating.setToolTip(f"Предлагает {suggestion.author_name}")
         self.rating.setContentsMargins(
-            BADGE_PAD_X if suggestion or album.rating is not None else 0, 0, 0, 0
+            BADGE_PAD_X if suggestion or self._score is not None else 0, 0, 0, 0
         )
 
         # Обводку рисует CoverView (ребёнок), поэтому на себе не рисуем
@@ -126,7 +129,7 @@ class AlbumCard(Hoverable, QWidget):
     def _paint_rating_badge(self) -> None:
         """Скруглённая плашка под оценкой (цвет — по шкале, с альфой)."""
         text = self.rating.text()
-        if not text or (self.album.rating is None and not self.album.recommendation):
+        if not text or (self._score is None and not self.album.recommendation):
             return
         color = QColor(self._badge_color)
         metrics = QFontMetrics(self.rating.font())

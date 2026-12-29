@@ -40,7 +40,7 @@ import tempfile
 import uuid
 import zipfile
 import zlib
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import ExitStack, closing
 from copy import copy
 from datetime import datetime
@@ -52,6 +52,7 @@ from app.models import (
     Album,
     AlbumDraft,
     AlbumRatings,
+    RELEASE_SINGLE,
     Recommendation,
     Artist,
     ArtistDraft,
@@ -298,110 +299,60 @@ class MusicStore:
         return {album.id for album, _, _ in changes}
 
     def user_stats(self, user_id: str, display_name: str) -> UserStats:
-        """Статистика для вкладки «Статистика» окна профиля.
+        """Личные оценки релизов и исполнителей, частота оценок отдельных треков.
 
-        rated_count — альбомы, где пользователь заполнил хоть одну
-        клетку. Любимый альбом — наивысшая СРЕДНЯЯ ПОЛЬЗОВАТЕЛЯ
-        этому альбому (при равенстве — оценённый позже); самый
-        нелюбимый — зеркально, наинизшая средняя (при равенстве —
-        тоже оценённый позже). Любимый исполнитель — наивысшая
-        средняя оценка пользователя его трекам, самый нелюбимый —
-        наинизшая (учитываются все треки оценённых альбомов, включая
-        фиты; при равенстве средней — у кого больше оценённых
-        треков, далее — алфавитно). Любимая оценка — значение,
-        которое пользователь выставляет ЧАЩЕ ВСЕГО (при равенстве
-        частоты — бо́льшее значение). Средние капятся на 10, как и
-        всюду в приложении.
+        Синглы остаются в истории и в частотах, но не участвуют в выборе
+        альбомов и исполнителей. У каждого альбома одинаковый вес для каждого
+        его автора. При равенстве средних выбираем более свежий альбом или
+        исполнителя с большей дискографией, затем по алфавиту.
         """
         stats = UserStats()
-        best_album: tuple[float, str, Album] | None = None   # (ср, дата, ал)
+        best_album: tuple[float, str, Album] | None = None
         worst_album: tuple[float, str, Album] | None = None
-        artist_values: dict[str, list[float]] = {}
-        rating_counts: dict[float, int] = {}
-        for album in self.albums:
-            ratings = album.ratings
-            if ratings is None:
-                continue
-            column = next((i for i in range(len(ratings.rater_names)) if ratings.rater_id(i) == user_id), None)
-            if column is None:
-                column = next((i for i, name in enumerate(ratings.rater_names)
-                               if ratings.rater_id(i) is None and name.casefold() == display_name.casefold()), None)
-            if column is None:
-                continue
-            filled = [
-                row[column] for row in ratings.values
-                if column < len(row) and row[column] is not None
-            ]
+        artist_values: dict[str, list[float]] = defaultdict(list)
+        artist_names: dict[str, str] = {}
+        rating_counts: Counter[float] = Counter()
+        for album in self.library_albums():
+            filled = album.member_scores(user_id, display_name).values()
             if not filled:
                 continue
             stats.rated_count += 1
-            average = min(AlbumRatings.AVERAGE_CAP,
-                          round(sum(filled) / len(filled), 1))
             rated_at = album.rated_at or ""
             stats.last_rated_at = max(stats.last_rated_at or "", rated_at) or None
-            if (
-                best_album is None
-                or average > best_album[0]
-                # «при равенстве — оценённый позже»; оценка в ту же
-                # секунду — позже созданный (порядок итерации)
-                or (average == best_album[0]
-                    and rated_at >= best_album[1])
-            ):
+            rating_counts.update(round(value, 1) for value in filled)
+            if release_type_label(album.release_type) == RELEASE_SINGLE:
+                continue
+
+            average = min(AlbumRatings.AVERAGE_CAP, round(sum(filled) / len(filled), 1))
+            if best_album is None or (average, rated_at) >= best_album[:2]:
                 best_album = (average, rated_at, album)
-            if (
-                worst_album is None
-                or average < worst_album[0]
-                or (average == worst_album[0]
-                    and rated_at >= worst_album[1])
-            ):
+            if worst_album is None or (-average, rated_at) >= (-worst_album[0], worst_album[1]):
                 worst_album = (average, rated_at, album)
-            for value in filled:
-                key = round(value, 1)
-                rating_counts[key] = rating_counts.get(key, 0) + 1
-            for t_index, track in enumerate(album.tracks):
-                if t_index >= len(ratings.values):
-                    continue
-                value = ratings.values[t_index][column]
-                if value is None:
-                    continue
-                for artist in track.artists:
-                    artist_values.setdefault(artist.name, []).append(value)
+
+            credited = set()
+            for name in album.artist_names:
+                key = name.strip().casefold()
+                if key and key not in credited:
+                    credited.add(key)
+                    artist_names.setdefault(key, name.strip())
+                    artist_values[key].append(average)
+
         if best_album is not None:
             stats.favorite_album = (best_album[2].title, best_album[0])
         if worst_album is not None:
-            stats.least_favorite_album = (
-                worst_album[2].title, worst_album[0]
-            )
+            stats.least_favorite_album = (worst_album[2].title, worst_album[0])
         if rating_counts:
-            # чаще всего; при равной частоте — бо́льшая оценка
-            stats.favorite_rating = max(
+            stats.favorite_rating, stats.favorite_rating_count = max(
                 rating_counts.items(), key=lambda item: (item[1], item[0])
-            )[0]
+            )
+            stats.track_count = sum(rating_counts.values())
         if artist_values:
-            def capped_mean(values: list[float]) -> float:
-                return min(AlbumRatings.AVERAGE_CAP,
-                           round(sum(values) / len(values), 1))
-
-            # «алфавитно первый» при max — инвертированное имя, при
-            # min — прямое; «больше треков» и там и там выигрывает
-            name, values = max(
-                artist_values.items(),
-                key=lambda item: (
-                    capped_mean(item[1]),
-                    len(item[1]),
-                    [-ord(ch) for ch in item[0].casefold()],
-                ),
-            )
-            stats.favorite_artist = (name, capped_mean(values))
-            name, values = min(
-                artist_values.items(),
-                key=lambda item: (
-                    capped_mean(item[1]),
-                    -len(item[1]),
-                    [ord(ch) for ch in item[0].casefold()],
-                ),
-            )
-            stats.least_favorite_artist = (name, capped_mean(values))
+            averages = {key: round(sum(values) / len(values), 1)
+                        for key, values in artist_values.items()}
+            best = min(averages, key=lambda key: (-averages[key], -len(artist_values[key]), key))
+            worst = min(averages, key=lambda key: (averages[key], -len(artist_values[key]), key))
+            stats.favorite_artist = (artist_names[best], averages[best])
+            stats.least_favorite_artist = (artist_names[worst], averages[worst])
         return stats
 
     # --- Пути ---

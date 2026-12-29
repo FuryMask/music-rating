@@ -13,7 +13,8 @@ from PySide6.QtWidgets import (
 )
 
 from app.models import Album, Artist
-from app.services.annual_recap import recap_for_year, recap_records
+from app.services.annual_recap import participant_years, recap_for_year, recap_records
+from app.services.member_profiles import member_profiles
 from app.services.backfill import ArtBackfiller
 from app.services.cloud_library import CloudSession
 from app.services.deezer import DeezerAlbum
@@ -38,6 +39,7 @@ from app.ui.pages.annual_recap import AnnualRecapOverlay
 from app.ui.pages.artist_detail import ArtistDetailPage
 from app.ui.pages.artist_editor import ArtistEditorPage
 from app.ui.pages.collection_page import MODE_SUGGESTIONS, CollectionPage
+from app.ui.pages.members import MemberPage, MembersPage
 from app.ui.pages.create_album import CreateAlbumOverlay
 from app.ui.pages.rate_album import RateAlbumOverlay
 from app.ui.sidebar import Sidebar
@@ -140,11 +142,22 @@ class MainWindow(QMainWindow):
         self.artist_page = ArtistDetailPage(self.pages)
         self.artist_editor = ArtistEditorPage(self.pages)
         self.list_page = CollectionPage(self.pages)
+        self.members_page = MembersPage(self.pages)
+        self.member_page = MemberPage(self.pages)
         self.pages.addWidget(self.home_page)
         self.pages.addWidget(self.album_page)
         self.pages.addWidget(self.artist_page)
         self.pages.addWidget(self.artist_editor)
         self.pages.addWidget(self.list_page)
+        self.pages.addWidget(self.members_page)
+        self.pages.addWidget(self.member_page)
+        self.members_page.back_clicked.connect(self._go_back)
+        self.members_page.member_opened.connect(self._open_member)
+        self.member_page.back_clicked.connect(self._go_back)
+        self.member_page.album_opened.connect(self.open_album)
+        self.member_page.recap_requested.connect(
+            lambda year: self._open_recap_year(year, member_id=self.member_page.user_id)
+        )
 
         self.home_page.album_opened.connect(self.open_album)
         self.home_page.artist_opened.connect(self.open_artist)
@@ -212,7 +225,9 @@ class MainWindow(QMainWindow):
                              self._cloud_upload.annual_recaps(), self._cloud_upload.rating_members())
 
     def _refresh_recap_year(self) -> None:
-        years = tuple(sorted(self._recap_records(), reverse=True))
+        records = self._recap_records()
+        years = tuple(sorted(records, reverse=True))
+        self._refresh_network(records)
         self.top_bar.logo.set_year(years[0] if years else None)
         if self._profile_overlay is not None:
             self._profile_overlay.set_recap_years(years)
@@ -220,7 +235,7 @@ class MainWindow(QMainWindow):
     def _open_annual_recap(self) -> None:
         self._open_recap_year(None)
 
-    def _open_recap_year(self, year: int | None) -> None:
+    def _open_recap_year(self, year: int | None, *, member_id: str | None = None) -> None:
         if self._any_overlay_visible():
             return
         records = self._recap_records()
@@ -229,7 +244,17 @@ class MainWindow(QMainWindow):
             return
 
         session = self._cloud_upload.catalog_session()
-        account = dict(account_id=session.user_id, display_name=self._cloud_display_name(session)) if session else {}
+        member_name = ""
+        if member_id is not None:
+            member = self.member_page.members.get(member_id)
+            if (self.pages.currentWidget() is not self.member_page or member is None
+                    or member_id not in self._cloud_upload.rating_members()
+                    or year not in participant_years(records, member_id, member.legacy_name)):
+                return
+            account = dict(account_id=member_id, display_name=member.legacy_name)
+            member_name = member.name
+        else:
+            account = dict(account_id=session.user_id, display_name=self._cloud_display_name(session)) if session else {}
         recap = recap_for_year(self._recap_directory, records, year, **account)
         previous = (recap_for_year(self._recap_directory, records, year - 1, **account)
                     if year > 2025 and year - 1 in records else None)
@@ -241,11 +266,11 @@ class MainWindow(QMainWindow):
         self.search_panel.hide()
         brand = self.top_bar.logo
         origin = QPointF(brand.mapTo(self.centralWidget(), QPoint(0, 0))) + brand.text_center()
-        brand.title_visible = False
+        brand.title_visible = bool(member_name)
         brand.update()
         members = self._cloud_upload.rating_members()
         avatars = {members[key]: image for key, image in self._cloud_upload.avatars().items() if key in members}
-        self._annual_recap.open(origin, avatars)
+        self._annual_recap.open(origin, avatars, member_name=member_name)
 
     def _open_recap_from_profile(self, year: int) -> None:
         if self._profile_overlay is not None:
@@ -255,9 +280,10 @@ class MainWindow(QMainWindow):
     def _close_annual_recap(self) -> None:
         if self._annual_recap is None or not self._annual_recap.isVisible():
             return
-        self._nav_stack.clear()
-        if self.pages.currentWidget() is not self.home_page:
-            self._show_home()
+        if not self._annual_recap.member_name:
+            self._nav_stack.clear()
+            if self.pages.currentWidget() is not self.home_page:
+                self._show_home()
         self.top_bar.logo.title_visible = True
         self._annual_recap.hide()
         self.top_bar.logo.update()
@@ -331,7 +357,7 @@ class MainWindow(QMainWindow):
             if not self._any_overlay_visible():
                 current = self.pages.currentWidget()
                 if current in (self.list_page, self.album_page,
-                               self.artist_page, self.artist_editor):
+                               self.artist_page, self.artist_editor, self.members_page, self.member_page):
                     self.search_panel.hide()
                     self._go_back()
                     return True
@@ -430,6 +456,7 @@ class MainWindow(QMainWindow):
             self._rate_overlay.set_cloud_members(members, avatars)
         if self.album_page.album is not None and self.album_page.album.id in changed_albums:
             self.album_page.set_album(self.album_page.album)
+        self._refresh_network()
         if self._profile_overlay is None or not self._profile_overlay.isVisible():
             return
         if session is None:
@@ -438,6 +465,39 @@ class MainWindow(QMainWindow):
             self._profile_overlay.set_account(
                 session, self._cloud_display_name(session), avatars.get(session.user_id, ""),
             )
+
+    def _open_member(self, user_id: str) -> None:
+        if user_id in self._cloud_upload.rating_members():
+            self._push_current()
+            self._show_network(user_id)
+
+    def _show_network(self, user_id: str = "", tab: int = 0, *, back: bool = False,
+                      records: dict[int, list[dict]] | None = None) -> None:
+        if self.pages.currentWidget() not in (self.members_page, self.member_page):
+            self.search_panel.hide()
+        members = member_profiles(self._cloud_upload.rating_members(), self._cloud_upload.avatars(),
+                                  STORE.library_albums())
+        if user_id in members:
+            if records is None:
+                records = self._recap_records()
+            years = participant_years(records, user_id, members[user_id].legacy_name)
+            self.member_page.set_member(members, user_id, years, tab)
+            self._show_page(self.member_page, back=back)
+        else:
+            self.members_page.set_members(members)
+            self._show_page(self.members_page, back=back)
+
+    def _refresh_network(self, records: dict[int, list[dict]] | None = None) -> None:
+        current = self.pages.currentWidget()
+        if current is self.members_page:
+            self._show_network()
+        elif current is self.member_page:
+            if self.member_page.user_id not in self._cloud_upload.rating_members():
+                if self._annual_recap is not None and self._annual_recap.member_name:
+                    self._close_annual_recap()
+                self._go_back()
+            else:
+                self._show_network(self.member_page.user_id, self.member_page.tabs.checkedId(), records=records)
 
     # --- Навигация со стеком: каждый экран помнит, откуда открыт ---
     def _push_current(self) -> None:
@@ -450,6 +510,10 @@ class MainWindow(QMainWindow):
             self._nav_stack.append(("artist", self.artist_page.artist))
         elif current is self.list_page:
             self._nav_stack.append(("list", self.list_page.mode))
+        elif current is self.members_page:
+            self._nav_stack.append(("members", None))
+        elif current is self.member_page:
+            self._nav_stack.append(("member", (self.member_page.user_id, self.member_page.tabs.checkedId())))
         else:
             self._nav_stack.append(("home", None))
 
@@ -472,6 +536,12 @@ class MainWindow(QMainWindow):
             if kind == "artist" and any(a is obj for a in STORE.artists):
                 self.artist_page.set_artist(obj)
                 self._show_page(self.artist_page, back=True)
+                return
+            if kind == "members":
+                self._show_network(back=True)
+                return
+            if kind == "member" and obj[0] in self._cloud_upload.rating_members():
+                self._show_network(*obj, back=True)
                 return
             if kind == "list":
                 self.list_page.show_mode(obj)
@@ -502,9 +572,14 @@ class MainWindow(QMainWindow):
             destination = "home"
         elif current is self.list_page:
             destination = self.list_page.mode
+        elif current in (self.members_page, self.member_page):
+            destination = "members"
         else:
             destination = None
             for kind, value in reversed(self._nav_stack):
+                if kind in ("members", "member"):
+                    destination = "members"
+                    break
                 if kind in ("home", "list"):
                     destination = value if kind == "list" else "home"
                     break
@@ -516,6 +591,12 @@ class MainWindow(QMainWindow):
             self._nav_stack.clear()
             self.search_panel.hide()
             self._show_home()
+        elif destination == "members":
+            if current is self.member_page:
+                self._go_back()
+            elif current is not self.members_page:
+                self._push_current()
+                self._show_network()
         elif destination != "home" and (
             current is not self.list_page or self.list_page.mode != destination
         ):

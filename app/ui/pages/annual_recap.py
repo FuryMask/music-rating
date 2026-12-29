@@ -62,6 +62,17 @@ PERFECT_CARD = 11
 FINAL_CARD = 12
 CENTER = Qt.AlignmentFlag.AlignCenter
 
+# В профиле зритель и автор оценок могут быть разными людьми.
+MEMBER_CARDS = {
+    PERSONAL_STATS: ("Год в цифрах", ("Оценено альбомов за год", "Оценено треков за год",
+                                     "Участников с оценками на тех же альбомах")),
+    PERSONAL_TOPS: ("Фавориты года", ("Любимый альбом года", "Любимые треки года", "Любимые исполнители года")),
+    DISCOVERY_CARD: ("Открытие года", ("Впервые в оценках участника в этом году",)),
+    UNDERRATED_CARD: ("Недооценённый альбом", ("Здесь оценка участника сильнее всего превысила среднюю оценку остальных",)),
+    PERFECT_CARD: ("Любимые треки", ("Треки с высшей оценкой",)),
+    FINAL_CARD: ("Конец?", ("До встречи в следующем году!",)),
+}
+
 
 def score_text(score: float) -> str:
     return f"{score:.1f}".replace(".", ",")
@@ -162,6 +173,7 @@ class AnnualRecapOverlay(QWidget):
         self._backdrop = QPixmap()
         self._backdrop_key = None
         self._avatars: dict[str, str] = {}
+        self.member_name = ""
         self._origin = QPointF()
         self._intro = 0.0
         self._step = self._target = 0
@@ -170,7 +182,7 @@ class AnnualRecapOverlay(QWidget):
         self._has_number = self._will_have_number = True
         self._number_alpha = 1.0
         self._transition_active = False
-        self._entrance = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=690)
+        self._entrance = QVariantAnimation(self, startValue=0.0, endValue=1.0)
         self._entrance.setEasingCurve(QEasingCurve.Type.InOutCubic)
         self._entrance.valueChanged.connect(self._draw_intro)
         self._entrance.finished.connect(self._show_navigation)
@@ -225,7 +237,12 @@ class AnnualRecapOverlay(QWidget):
         button.clicked.connect(callback)
         return button
 
-    def open(self, origin: QPointF, avatars: dict[str, str]) -> None:
+    def open(self, origin: QPointF, avatars: dict[str, str], *, member_name: str = "") -> None:
+        self.member_name = member_name
+        for card, (title, _) in MEMBER_CARDS.items():
+            caption = title if member_name else CARDS[card][0]
+            self.grains[card].setToolTip(caption)
+            self.grains[card].setAccessibleName(caption)
         self._origin = origin
         self._avatars = avatars
         self._step = self._target = 0
@@ -244,6 +261,7 @@ class AnnualRecapOverlay(QWidget):
         parent = self.parentWidget()
         self.setGeometry(parent.rect())
         motion = not reduced_motion()
+        self._entrance.setDuration(300 if member_name else 690)
         if motion:
             # Снимок меню позволяет перекрыть его непрозрачным виджетом и
             # смешивать два готовых слоя вместо перерисовки карточек под ним.
@@ -253,6 +271,14 @@ class AnnualRecapOverlay(QWidget):
         self.show()
         self.raise_()
         self.setFocus()
+        if member_name:
+            self._step = self._target = STEPS.index((PERSONAL_STATS, 0))
+            self._number = float(self._number_for(self._step) or 0)
+            self._render_stage()
+            if motion:
+                self._opacity.setEnabled(True)
+                self._heading_opacity.setEnabled(True)
+                self._draw_intro(0.0)
         if not motion:
             self._draw_intro(1.0)
             self._show_navigation()
@@ -294,9 +320,14 @@ class AnnualRecapOverlay(QWidget):
 
     def _draw_intro(self, value: float) -> None:
         self._intro = value
+        if self.member_name:
+            self._opacity.setOpacity(value)
+            self._heading_opacity.setOpacity(value)
         self.update()
 
     def _show_navigation(self) -> None:
+        self._opacity.setEnabled(False)
+        self._heading_opacity.setEnabled(False)
         self._menu_snapshot = QPixmap()
         self._update_progress()
         self._grains.show()
@@ -308,7 +339,12 @@ class AnnualRecapOverlay(QWidget):
         card, stage = STEPS[self._target]
         personal = card > BRIDGE_CARD
         self._grains.setVisible(card != BRIDGE_CARD)
-        self.part_indicator.setText("2/2" if personal else "1/2")
+        part = "2/2" if personal else "1/2"
+        if personal and self.member_name:
+            name = self.part_indicator.fontMetrics().elidedText(self.member_name, Qt.TextElideMode.ElideRight, 180)
+            part = f"{name} · {self.recap.year} · {part}"
+        self.part_indicator.setWordWrap(False)
+        self.part_indicator.setText(part)
         for index, button in self.grains.items():
             button.setVisible(personal == (index > BRIDGE_CARD))
             button.fraction = 1.0 if index < card else (stage + 1) / len(CARDS[index][1]) if index == card else 0.0
@@ -458,7 +494,7 @@ class AnnualRecapOverlay(QWidget):
             self.heading.hide()
             return
         card, step = STEPS[self._step]
-        heading, captions = CARDS[card]
+        heading, captions = MEMBER_CARDS.get(card, CARDS[card]) if self.member_name else CARDS[card]
         self.heading.setText(heading)
         self.heading.setVisible(bool(heading))
         panel = QWidget()
@@ -608,7 +644,8 @@ class AnnualRecapOverlay(QWidget):
             details.addWidget(label(score_text(album.score), "recapLargeScore"))
             details.addWidget(self._votes(album.votes))
         else:
-            details.addWidget(label(f"Твоя оценка  {score_text(personal_score)}", "recapScore"))
+            caption = "Оценка участника" if self.member_name else "Твоя оценка"
+            details.addWidget(label(f"{caption}  {score_text(personal_score)}", "recapScore"))
             if other_votes:
                 details.addWidget(label(f"Общая оценка  {score_text(album.score)}", "recapSubtitle"))
                 details.addWidget(self._votes(other_votes))

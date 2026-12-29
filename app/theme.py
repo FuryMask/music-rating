@@ -179,6 +179,7 @@ QLabel {{
 #homePage,
 #listenPage,
 #collectionPage,
+#networkPage,
 #artistPage,
 #albumPage,
 #artistEditorPage {{
@@ -489,6 +490,18 @@ QLabel#authError {{
 }}
 
 /* Вкладки карточки профиля */
+#memberTile, #memberPanel {{
+    background-color: {BG_CARD};
+    border: 1px solid {BORDER};
+    border-radius: 16px;
+}}
+#memberTile:hover, #memberTile:focus {{ background-color: {BG_HOVER}; border-color: {ACCENT_BORDER}; }}
+#memberName {{ background: transparent; font-size: 15px; font-weight: 600; }}
+#memberCaption {{ background: transparent; color: {TEXT_MUTED}; font-size: 12px; }}
+#memberValue {{ color: {ACCENT}; font-size: 18px; font-weight: 700; }}
+#compatibilityBar {{ border: none; background-color: {BG_HOVER}; border-radius: 2px; }}
+#compatibilityBar::chunk {{ background-color: {ACCENT}; border-radius: 2px; }}
+
 #profileTab {{
     background-color: {BG_INPUT};
     border: 1px solid {BORDER};
