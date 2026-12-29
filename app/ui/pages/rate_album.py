@@ -64,6 +64,7 @@ from app.ui.widgets.glass import line_icon
 from app.ui.widgets.hoverable import HOVER_MS, HoverButton
 from app.ui.widgets.mini_player import MiniPlayer, MiniPlayerTransition
 from app.ui.widgets.motion import SmoothScrollArea, reduced_motion
+from app.ui.widgets.rating_chart import RatingChart
 from app.ui.widgets.track_note_button import add_track_title
 from app.ui.widgets.track_row import TRACK_INDEX_WIDTH, TRACK_ROW_HEIGHT
 from app.ui.widgets.toast import KIND_ERROR, notify
@@ -85,6 +86,15 @@ RATE_MAX = 11.0                  # максимум клетки (11 — сек�
 RATE_TITLE_MAX = 480             # перенос длинного названия на «Итогах»
 STATS_COLUMN_GAP = 14            # просвет до колонки «любимый трек»
 STATS_LEFT_PAD = 6               # запас ширины левой колонки статистики
+
+
+def active_raters(members: dict[str, str]) -> dict[str, str]:
+    """Один и тот же состав для оценок треков и приоритетов альбомов."""
+    options = {key: name for key, name in members.items()
+               if name.strip().casefold() not in HIDDEN_RATERS}
+    names = {name.strip().casefold() for name in options.values()}
+    options.update((key, name) for key, name in GUEST_RATERS.items() if key not in names)
+    return options
 
 
 class RateCellValidator(QValidator):
@@ -302,11 +312,7 @@ class RateAlbumOverlay(QWidget):
         holder = self.raters_flow.parentWidget()
         cloud_keys = {name.casefold(): key for key, name in self._cloud_members.items()}
         previous_options = self._rater_options
-        self._rater_options = {key: name for key, name in self._cloud_members.items()
-                               if name.strip().casefold() not in HIDDEN_RATERS}
-        self._rater_options.update(
-            (key, name) for key, name in GUEST_RATERS.items() if key not in cloud_keys
-        )
+        self._rater_options = active_raters(self._cloud_members)
         saved = self._album.ratings if self._album is not None else None
         saved_keys = set()
         if saved is not None:
@@ -719,6 +725,7 @@ class RateAlbumOverlay(QWidget):
         )
         outer.addWidget(scroll)
 
+        self.summary_scroll = scroll
         self.summary_page = QWidget(scroll)
         scroll.setWidget(self.summary_page)
         v = QVBoxLayout(self.summary_page)
@@ -747,8 +754,7 @@ class RateAlbumOverlay(QWidget):
         self.lbl_summary_rating.setObjectName("detailRating")
         text_col.addWidget(self.lbl_summary_rating)
         text_col.addStretch(1)
-        info.addLayout(text_col)
-        info.addStretch(1)
+        info.addLayout(text_col, 1)
         v.addLayout(info)
 
         # --- Статистика ---
@@ -759,12 +765,15 @@ class RateAlbumOverlay(QWidget):
         self.stats_box = QVBoxLayout()
         self.stats_box.setSpacing(8)
         v.addLayout(self.stats_box)
+        self.rating_chart = RatingChart(self.summary_page)
+        v.addWidget(self.rating_chart)
         v.addStretch(1)
         return page
 
     def _fill_summary(self) -> None:
         """Итоги: шапка альбома + средние/любимые треки участников."""
         album = self._album
+        self.summary_cover.set_red_glow(album.pinned_last)
         path = STORE.resolve(album.cover_path)
         pixmap = QPixmap(str(path)) if path is not None else QPixmap()
         if not pixmap.isNull():
@@ -845,6 +854,9 @@ class RateAlbumOverlay(QWidget):
             highlight.setObjectName("statsHighlight")
             highlight.setWordWrap(True)
             self.stats_box.addWidget(highlight)
+
+        self.rating_chart.set_ratings([track.title for track in tracks], ratings)
+        self.summary_scroll.verticalScrollBar().setValue(0)
 
     # ================= Поведение =================
     def _step_text(self, index: int) -> str:

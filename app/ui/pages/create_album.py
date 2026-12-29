@@ -61,6 +61,7 @@ dialogs/autofill_tip_dialog.py). Метка снятся, как только
   удаления (ховер — как у плиток альбомов).
 """
 
+import sqlite3
 from dataclasses import replace
 
 from PySide6.QtCore import QRegularExpression, Qt, Signal
@@ -86,6 +87,7 @@ from app.models import (
     STARTER_GENRES,
     Album,
     AlbumDraft,
+    Recommendation,
     ArtistDraft,
     TrackDraft,
 )
@@ -105,6 +107,8 @@ from app.ui.widgets.artist_chip import ArtistChip
 from app.ui.widgets.combo_box import DarkComboBox, style_completion_popup
 from app.ui.widgets.cover_picker import CoverPickerCard
 from app.ui.widgets.hoverable import HoverButton
+from app.ui.widgets.priority_input import PriorityInput
+from app.ui.widgets.toast import KIND_ERROR, notify
 from app.ui.widgets.motion import SmoothScrollArea
 from app.ui.widgets.track_row import (
     TRACK_FRAME_EMPTY_H,
@@ -135,6 +139,7 @@ class CreateAlbumOverlay(QWidget):
         self.setObjectName("createOverlay")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.draft = AlbumDraft()
+        self._proposer: tuple[str, str] | None = None
         self._edit_album: Album | None = None  # режим редактирования
         self._artist_photo_path: str | None = None
         self._track_overlay: TrackDialogOverlay | None = None
@@ -267,9 +272,15 @@ class CreateAlbumOverlay(QWidget):
         self.input_year.setValidator(
             QRegularExpressionValidator(QRegularExpression(r"\d{0,4}"))
         )
-        form.addWidget(self._field(
-            "Год", self.input_year, badge=self.badge_year
-        ))
+        year_row = QHBoxLayout()
+        year_row.addWidget(self._field("Год", self.input_year, badge=self.badge_year), 1)
+        self.input_priority = PriorityInput(form_holder)
+        self.input_priority.setPlaceholderText("например, 1")
+        self.input_priority.textChanged.connect(self._update_next_state)
+        self.priority_field = self._field("Приоритет", self.input_priority)
+        self.priority_field.hide()
+        year_row.addWidget(self.priority_field, 1)
+        form.addLayout(year_row)
 
         # Жанр: выпадающий список + свободный ввод своего варианта
         self.combo_genre = DarkComboBox(form_holder)
@@ -765,7 +776,21 @@ class CreateAlbumOverlay(QWidget):
             self.hide()
             self.album_updated.emit(album)
             return
-        album = STORE.add_album(self.draft, save_imported_artists=self._auto_filled)
+        recommendation = None
+        if self._proposer:
+            priority = self.input_priority.value()
+            if priority is None:
+                self.go_to_step(0)
+                self.input_priority.setFocus()
+                return
+            user_id, name = self._proposer
+            recommendation = Recommendation(user_id, name, {user_id: priority})
+        try:
+            album = STORE.add_album(self.draft, save_imported_artists=self._auto_filled,
+                                    recommendation=recommendation)
+        except sqlite3.Error:
+            notify(self, "Не удалось записать альбом в локальную базу.", KIND_ERROR)
+            return
         self.hide()
         self.album_created.emit(album)
 
@@ -800,6 +825,7 @@ class CreateAlbumOverlay(QWidget):
             self.steps.currentIndex() > 0
             or self.draft.title
             or self.draft.year
+            or self.input_priority.text()
             or self.draft.genre
             or self.draft.release_type not in ("", RELEASE_ALBUM)
             or self.draft.artists
@@ -1256,6 +1282,7 @@ class CreateAlbumOverlay(QWidget):
             ready = bool(
                 self.draft.title
                 and len(self.draft.year) == 4
+                and (not self._proposer or self.input_priority.value() is not None)
                 and self.draft.region
                 and (self.combo_release_type.currentText() != RELEASE_OTHER or self.draft.release_type)
             )
@@ -1330,7 +1357,7 @@ class CreateAlbumOverlay(QWidget):
         self.go_to_step(0)
         self.input_title.setFocus()
 
-    def reset(self) -> None:
+    def reset(self, *, proposer: tuple[str, str] | None = None) -> None:
         """Чистое состояние при каждом открытии мастера."""
         self.draft = AlbumDraft()
         self._edit_album = None
@@ -1351,7 +1378,10 @@ class CreateAlbumOverlay(QWidget):
                 overlay.close_overlay()
         self._clear_auto_marks()
         self.lbl_dup_warn.hide()
-        self.lbl_title.setText("Создание альбома")
+        self._proposer = proposer
+        self.priority_field.setVisible(proposer is not None)
+        self.input_priority.clear()
+        self.lbl_title.setText("Предложить альбом" if proposer else "Создание альбома")
         self.input_title.clear()
         self.input_year.clear()
         self.combo_genre.setCurrentIndex(-1)

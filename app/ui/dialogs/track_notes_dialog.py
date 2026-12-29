@@ -15,6 +15,7 @@ from app.services.track_notes import MAX_BODY, TrackNote, parse_time, time_label
 from app.ui.widgets.hoverable import HoverButton
 from app.ui.dialogs.dialog_card import DialogCard
 from app.ui.widgets.motion import SmoothScrollArea
+from app.ui.widgets.note_markers import NoteTimeButton
 
 
 def _label(text: str, style: str = "") -> QLabel:
@@ -36,6 +37,7 @@ def _button(layout, text, action, style="ghostButton"):
 
 class TrackNotesDialog(QDialog):
     notes_changed = Signal(object, object)
+    seek_requested = Signal(object, int)
 
     def __init__(self, parent, account) -> None:
         super().__init__(parent, Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
@@ -43,6 +45,7 @@ class TrackNotesDialog(QDialog):
         self.account = account
         self._generation = 0
         self._writing = False
+        self._seekable_track = None
         self._notes: list[TrackNote] = []
         self._page = None
         self._back = None
@@ -198,6 +201,17 @@ class TrackNotesDialog(QDialog):
         else:
             self._list()
 
+    def set_seekable_track(self, key: tuple[str, str] | None) -> None:
+        self._seekable_track = key
+        if self._page is not None and self.isVisible():
+            for button in self._page.findChildren(NoteTimeButton):
+                button.set_available(key == self._key)
+
+    def _seek(self, seconds: int) -> None:
+        if self._seekable_track == self._key:
+            self.seek_requested.emit(self._key, seconds)
+            self.reject()
+
     def _list(self) -> None:
         layout = self._screen(self.windowTitle())
         if self._notes:
@@ -217,7 +231,11 @@ class TrackNotesDialog(QDialog):
                 block.setContentsMargins(14, 10, 14, 12)
                 header = QHBoxLayout()
                 if not self._album_mode:
-                    header.addWidget(_label(time_label(note.position_s), "noteTime"))
+                    timing = NoteTimeButton("noteTime")
+                    timing.set_time(note.position_s)
+                    timing.set_available(self._key == self._seekable_track)
+                    timing.clicked.connect(lambda _, seconds=note.position_s: self._seek(seconds))
+                    header.addWidget(timing)
                 author = _label(members.get(note.author_id) or note.author_name, "noteAuthor")
                 author.setToolTip(author.text())
                 author.setMinimumWidth(1)

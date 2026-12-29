@@ -39,6 +39,10 @@ import sqlite3
 import tempfile
 import uuid
 import zipfile
+import zlib
+from collections import defaultdict
+from contextlib import ExitStack, closing
+from copy import copy
 from datetime import datetime
 from pathlib import Path
 
@@ -48,6 +52,7 @@ from app.models import (
     Album,
     AlbumDraft,
     AlbumRatings,
+    Recommendation,
     Artist,
     ArtistDraft,
     TrackDraft,
@@ -180,6 +185,7 @@ class MusicStore:
             ("albums", "cloud_id", "TEXT NOT NULL DEFAULT ''"),
             ("albums", "release_type", "TEXT NOT NULL DEFAULT ''"),
             ("albums", "excluded_tracks", "TEXT NOT NULL DEFAULT '[]'"),
+            ("albums", "recommendation", "TEXT"),
             ("album_raters", "cloud_user_id", "TEXT"),
         ):
             if column not in {row[1] for row in self._conn.execute(f"PRAGMA table_info({table})")}:
@@ -465,6 +471,14 @@ class MusicStore:
             if not COVERS_DIR.is_dir():
                 return 0
             referenced = self._referenced_image_names()
+            # После ошибки записи в памяти могут быть более новые пути.
+            # Сохраняем также файлы, на которые ещё ссылается база на диске.
+            for (path,) in self._conn.execute(
+                "SELECT cover_path FROM albums UNION ALL SELECT photo_path FROM artists "
+                "UNION ALL SELECT avatar_path FROM artists"
+            ):
+                if path:
+                    referenced.add(Path(path).name)
             for image in sorted(COVERS_DIR.iterdir()):
                 if not image.is_file():
                     continue
@@ -475,7 +489,7 @@ class MusicStore:
                     removed += 1
                 except OSError:
                     continue
-        except OSError:
+        except (OSError, sqlite3.Error):
             return removed
         return removed
 
@@ -537,7 +551,7 @@ class MusicStore:
         if not covers:
             return None
         artist.avatar_path = random.choice(covers)
-        self._save()
+        self._save_artist_images(artist)
         return artist.avatar_path
 
     def update_artist(
@@ -615,10 +629,14 @@ class MusicStore:
                 track.artists[:] = [credit for credit in track.artists if credit.name != name]
         self.prune_covers()
 
+    def library_albums(self) -> list[Album]:
+        """Альбомы, доступные в медиатеке, поиске и дискографиях."""
+        return [album for album in self.albums if album.recommendation is None]
+
     def artist_discographies(self) -> dict[str, list[Album]]:
         """Собрать дискографии для полного списка за один проход по медиатеке."""
         by_name: dict[str, list[Album]] = {}
-        for album in reversed(self.albums):
+        for album in reversed(self.library_albums()):
             for key in {name.strip().casefold() for name in album.artist_names}:
                 by_name.setdefault(key, []).append(album)
         return by_name
@@ -632,7 +650,7 @@ class MusicStore:
         """
         name_key = name.strip().casefold()
         return [
-            album for album in reversed(self.albums)
+            album for album in reversed(self.library_albums())
             if any(credit.strip().casefold() == name_key for credit in album.artist_names)
         ]
 
@@ -701,7 +719,8 @@ class MusicStore:
                   and not artist.photo_path and credit.photo_path):
                 artist.photo_path = self._import_image(credit.photo_path)
 
-    def add_album(self, draft: AlbumDraft, *, save_imported_artists: bool = False) -> Album:
+    def add_album(self, draft: AlbumDraft, *, save_imported_artists: bool = False,
+                  recommendation: Recommendation | None = None) -> Album:
         """Сохранить альбом и, при подтверждении импорта, его исполнителей."""
         album = Album(
             title=draft.title,
@@ -729,11 +748,21 @@ class MusicStore:
             created_at=datetime.now().isoformat(timespec="seconds"),
             source_id=draft.source_id,
             release_type=release_type_label(draft.release_type),
+            recommendation=recommendation,
         )
+        artist_count = len(self.artists)
+        old_photos = [(a, a.photo_path) for a in self.artists] if recommendation and save_imported_artists else []
         if save_imported_artists:
             self._apply_imported_artists(draft)
         self.albums.append(album)
-        self._save()
+        try:
+            self._save({} if recommendation else None)
+        except sqlite3.Error:
+            self.albums.pop()
+            del self.artists[artist_count:]
+            for artist, photo in old_photos:
+                artist.photo_path = photo
+            raise
         return album
 
     def find_album_by_source(self, source_id: str) -> Album | None:
@@ -749,6 +778,25 @@ class MusicStore:
             if album.source_id == source_id:
                 return album
         return None
+
+    def set_priority(self, album: Album, member_id: str, value: int | None) -> None:
+        current = album.recommendation
+        if current is None or not any(a is album for a in self.albums):
+            raise ValueError("Альбом больше не в списке предложений")
+        votes = dict(current.priorities)
+        if value is None:
+            votes.pop(member_id, None)
+        else:
+            votes[member_id] = value
+        updated = Recommendation(current.author_id, current.author_name, votes)
+        if updated == current:
+            return
+        with self._conn:
+            result = self._conn.execute("UPDATE albums SET recommendation = ? WHERE id = ? AND rating IS NULL",
+                                        (json.dumps(updated.payload()), album.id))
+            if not result.rowcount:
+                raise ValueError("Альбом больше не в списке предложений")
+        album.recommendation = updated
 
     def rate_album(self, album: Album, rater_names: list[str],
                    values: list[list[float | None]], *, rater_ids: list[str | None] | None = None,
@@ -786,15 +834,19 @@ class MusicStore:
         for index in excluded:
             ratings.values[index] = [None] * len(ratings.rater_names)
         old_rating = album.ratings, album.rating, album.rated_at, album.excluded_tracks
+        old_recommendation = album.recommendation
         album.excluded_tracks = excluded
         state = self._rating_removal_state(album, ratings) if track_removals else None
         album.rating = ratings.album_average()
+        if album.rating is not None:
+            album.recommendation = None
         album.ratings = ratings if album.rating is not None or not track_removals else None
         album.rated_at = ratings.rated_at if album.rating is not None or not track_removals else None
         try:
-            self._save(state)
+            self._save({} if old_recommendation and state is None else state)
         except sqlite3.Error:
             album.ratings, album.rating, album.rated_at, album.excluded_tracks = old_rating
+            album.recommendation = old_recommendation
             raise
         return ratings
 
@@ -881,7 +933,19 @@ class MusicStore:
     def update_artist_photo(self, artist: Artist, photo_path: str) -> None:
         """Записать исполнителю фото (путь от корня) и сохранить базу."""
         artist.photo_path = photo_path
-        self._save()
+        self._save_artist_images(artist)
+
+    def _save_artist_images(self, artist: Artist) -> None:
+        """Изменение картинки не требует перезаписи альбомов и оценок."""
+        try:
+            with self._conn:
+                self._conn.execute(
+                    "UPDATE artists SET photo_path = ?, avatar_path = ? WHERE name = ?",
+                    (artist.photo_path, artist.avatar_path, artist.name),
+                )
+        except sqlite3.Error:
+            # Как и в _save, при недоступном диске оставляем изменение в памяти.
+            pass
 
     def delete_album(self, album: Album) -> None:
         """Удалить альбом из базы (кнопка «Удалить» на его странице).
@@ -891,83 +955,91 @@ class MusicStore:
         (и авторы, и фиты в треках) остались: их можно найти через
         поиск, а их дискография просто станет короче.
         """
-        if any(a is album for a in self.albums):
-            self.albums = [a for a in self.albums if a is not album]
-        self._save()
+        if not any(a is album for a in self.albums):
+            return
+        with self._conn:
+            for table in ("track_ratings", "album_raters", "track_artists", "album_tracks", "album_artists"):
+                self._conn.execute(f"DELETE FROM {table} WHERE album_id = ?", (album.id,))
+            self._conn.execute("DELETE FROM albums WHERE id = ?", (album.id,))
+            pending = self.rating_removals()
+            if pending.pop(album.id, None) is not None:
+                self._conn.execute(
+                    "UPDATE meta SET value = ? WHERE key = ?",
+                    (json.dumps(pending, ensure_ascii=False), f"cloud_sync:{RATING_REMOVALS}"),
+                )
+        self.albums = [a for a in self.albums if a is not album]
         # Файл обложки больше не нужен: он ссылался только на этот
         # альбом (аватары других исполнителей могли ссылаться на него —
         # они проверяются при чистке, чужие файлы не трогаются)
         self.prune_covers()
 
     # --- Чтение / запись SQL ---------------------------------------------
-    def _load(self) -> None:
-        """Прочитать базу в память (порядок — по колонке position).
-
-        У каждого уровня вложенности СВОЙ курсор: повторный
-        cur.execute(...) на том же курсоре сбросил бы идущую внешнюю
-        итерацию (треки бы терялись).
-        """
-        main_cur = self._conn.cursor()
-        album_cur = self._conn.cursor()
-        track_cur = self._conn.cursor()
-        rating_cur = self._conn.cursor()
-
-        self.artists = [
-            Artist(name=row[0], genre=row[1], photo_path=row[2],
-                   avatar_path=row[3])
-            for row in main_cur.execute(
-                "SELECT name, genre, photo_path, avatar_path FROM artists "
-                "ORDER BY position"
+    def _load(self, *, validating: bool = False) -> None:
+        """Прочитать каждую таблицу один раз, сохраняя порядок внутри альбома."""
+        read = self._conn.execute
+        artists = [
+            Artist(name=name, genre=genre, photo_path=photo, avatar_path=avatar)
+            for name, genre, photo, avatar in read(
+                "SELECT name, genre, photo_path, avatar_path FROM artists ORDER BY position"
             )
         ]
-        self.albums = []
-        for row in main_cur.execute(
+        names = defaultdict(list)
+        for album_id, name in read(
+            "SELECT album_id, name FROM album_artists ORDER BY album_id, position"
+        ):
+            names[album_id].append(name)
+
+        track_artists = defaultdict(list)
+        for album_id, t_pos, name in read(
+            "SELECT album_id, track_position, name FROM track_artists "
+            "ORDER BY album_id, track_position, position"
+        ):
+            track_artists[album_id, t_pos].append(ArtistDraft(name=name, existing=True))
+        tracklists = defaultdict(list)
+        for album_id, t_pos, title in read(
+            "SELECT album_id, position, title FROM album_tracks ORDER BY album_id, position"
+        ):
+            tracklists[album_id].append(TrackDraft(
+                title=title, artists=track_artists.pop((album_id, t_pos), [])
+            ))
+
+        raters = defaultdict(list)
+        for album_id, name, user_id in read(
+            "SELECT album_id, name, cloud_user_id FROM album_raters ORDER BY album_id, position"
+        ):
+            raters[album_id].append((name, user_id))
+        grids = {}
+        for album_id, t_pos, r_pos, value in read(
+            "SELECT album_id, track_position, rater_position, value FROM track_ratings"
+        ):
+            if validating and (not 0 <= t_pos < len(tracklists[album_id])
+                               or not 0 <= r_pos < len(raters[album_id])
+                               or (value is not None and not 0 <= value <= 11)):
+                raise ValueError("Некорректная оценка трека")
+            if value is None:
+                continue
+            if album_id not in grids:
+                grids[album_id] = [[None] * len(raters[album_id]) for _ in tracklists[album_id]]
+            grid = grids[album_id]
+            if 0 <= t_pos < len(grid) and 0 <= r_pos < len(grid[t_pos]):
+                grid[t_pos][r_pos] = value
+
+        albums = []
+        for row in read(
             "SELECT id, title, year, genre, region, cover_path, rating, "
-            "rated_at, created_at, source_id, cloud_id, release_type, excluded_tracks FROM albums ORDER BY position"
+            "rated_at, created_at, source_id, cloud_id, release_type, excluded_tracks, recommendation FROM albums ORDER BY position"
         ):
             (album_id, title, year, genre, region, cover_path,
-             rating, rated_at, created_at, source_id, cloud_id, release_type, excluded_tracks) = row
-            artist_names = [
-                r[0] for r in album_cur.execute(
-                    "SELECT name FROM album_artists "
-                    "WHERE album_id = ? ORDER BY position",
-                    (album_id,),
-                )
-            ]
-            tracks: list[TrackDraft] = []
-            for t_pos, t_title in album_cur.execute(
-                "SELECT position, title FROM album_tracks "
-                "WHERE album_id = ? ORDER BY position",
-                (album_id,),
-            ):
-                track_artists = [
-                    ArtistDraft(name=r[0], existing=True)
-                    for r in track_cur.execute(
-                        "SELECT name FROM track_artists "
-                        "WHERE album_id = ? AND track_position = ? "
-                        "ORDER BY position",
-                        (album_id, t_pos),
-                    )
-                ]
-                tracks.append(TrackDraft(title=t_title, artists=track_artists))
-            # Участники ЭТОГО альбома (столбцы оценок) — хранятся у
-            # альбома, а не берутся из глобального списка raters:
-            # состав оценивавших может отличаться от текущей шестёрки
-            album_raters = list(rating_cur.execute(
-                    "SELECT name, cloud_user_id FROM album_raters "
-                    "WHERE album_id = ? ORDER BY position",
-                    (album_id,),
-            ))
-            grid: list[list[float | None]] = [
-                [None] * len(album_raters) for _ in tracks
-            ]
-            for t_pos, r_pos, value in rating_cur.execute(
-                "SELECT track_position, rater_position, value "
-                "FROM track_ratings WHERE album_id = ?",
-                (album_id,),
-            ):
-                if t_pos < len(grid) and r_pos < len(album_raters):
-                    grid[t_pos][r_pos] = value
+             rating, rated_at, created_at, source_id, cloud_id, release_type, excluded_tracks, recommendation) = row
+            artist_names = names[album_id]
+            tracks = tracklists[album_id]
+            excluded = json.loads(excluded_tracks)
+            if validating and (not isinstance(excluded, list) or any(
+                type(index) is not int or not 0 <= index < len(tracks) for index in excluded
+            )):
+                raise ValueError("Некорректный список исключённых треков")
+            album_raters = raters[album_id]
+            grid = grids.get(album_id, [])
             ratings = None
             if tracks and album_raters and any(
                 v is not None for row in grid for v in row
@@ -978,7 +1050,7 @@ class MusicStore:
                     rated_at=rated_at or "",
                     rater_ids=[rater_id for _, rater_id in album_raters],
                 )
-            self.albums.append(Album(
+            albums.append(Album(
                 title=title,
                 year=year,
                 genre=genre,
@@ -994,8 +1066,11 @@ class MusicStore:
                 ratings=ratings,
                 cloud_id=cloud_id,
                 release_type=release_type_label(release_type),
-                excluded_tracks=set(json.loads(excluded_tracks)),
+                excluded_tracks=set(excluded),
+                recommendation=(Recommendation.from_payload(json.loads(recommendation))
+                                if recommendation and rating is None else None),
             ))
+        self.artists, self.albums = artists, albums
 
     def _save(self, cloud_state: dict[str, str] | None = None) -> None:
         """Переписать базу целиком одним изменением (одна транзакция).
@@ -1024,12 +1099,13 @@ class MusicStore:
                 cur.execute(
                     "INSERT INTO albums (position, id, title, year, genre, "
                     "region, cover_path, rating, rated_at, created_at, "
-                    "source_id, cloud_id, release_type, excluded_tracks) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "source_id, cloud_id, release_type, excluded_tracks, recommendation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         position, album.id, album.title, album.year,
                         album.genre, album.region, album.cover_path,
                         album.rating, album.rated_at, album.created_at,
                         album.source_id, album.cloud_id, album.release_type, json.dumps(sorted(album.excluded_tracks)),
+                        json.dumps(album.recommendation.payload()) if album.recommendation else None,
                     ),
                 )
                 for a_pos, name in enumerate(album.artist_names):
@@ -1097,123 +1173,122 @@ class MusicStore:
             target = target.with_name(target.name + ".zip")
         target.parent.mkdir(parents=True, exist_ok=True)
 
-        fd, tmp_name = tempfile.mkstemp(prefix="mra-export-", suffix=".db")
-        os.close(fd)
-        tmp_db = Path(tmp_name)
-        tmp_db.unlink()  # VACUUM INTO требует НЕсуществующий файл
-        try:
+        if target.resolve() == DB_FILE.resolve():
+            raise OSError("Нельзя записать архив поверх рабочей базы")
+        with tempfile.TemporaryDirectory(dir=target.parent, prefix="mra-export-") as tmp:
+            tmp_db = Path(tmp) / EXPORT_DB_ENTRY
+            archive = Path(tmp) / "backup.zip"
             self._conn.execute("VACUUM INTO ?", (str(tmp_db),))
-            with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as zf:
+            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
                 zf.write(tmp_db, EXPORT_DB_ENTRY)
                 if COVERS_DIR.is_dir():
                     for image in sorted(COVERS_DIR.iterdir()):
                         if image.is_file():
                             zf.write(image, EXPORT_COVERS_PREFIX + image.name)
-        finally:
-            tmp_db.unlink(missing_ok=True)
+            # Прежняя копия сохраняется до успешного закрытия нового ZIP.
+            os.replace(archive, target)
         return target
 
     def import_library(self, source: Path) -> str | None:
-        """Заменить локальное наполнение базой из файла (ZIP или .db).
-
-        Принимается: ZIP-архив из export_library (база + обложки) или
-        «голый» SQLite-файл (обложки, которых нет локально, дадут
-        заглушки). Файл проверяется (это база Music Rating?) ДО
-        подмены живой базы: при ошибке ничего не меняется. Обложки из
-        архива распаковываются в data/covers (имена — uuid, коллизий
-        нет). None — успех, иначе текст ошибки для интерфейса.
-        """
+        """Проверить и загрузить копию целиком до замены рабочей библиотеки."""
         source = Path(source)
         if not source.is_file():
             return "Файл не найден"
-
-        fd, tmp_name = tempfile.mkstemp(prefix="mra-import-", suffix=".db")
-        os.close(fd)
-        tmp_db = Path(tmp_name)
         try:
-            # 1) Достать базу из архива/файла во временный файл
-            cover_names: list[str] = []
-            try:
-                if zipfile.is_zipfile(source):
-                    try:
-                        with zipfile.ZipFile(source) as zf:
-                            if EXPORT_DB_ENTRY not in zf.namelist():
-                                return (
-                                    "В архиве нет базы "
-                                    f"({EXPORT_DB_ENTRY})"
-                                )
-                            with zf.open(EXPORT_DB_ENTRY) as fr, open(
-                                tmp_db, "wb"
-                            ) as fw:
-                                shutil.copyfileobj(fr, fw)
-                            cover_names = [
-                                name for name in zf.namelist()
-                                if name.startswith(EXPORT_COVERS_PREFIX)
-                                and not name.endswith("/")
-                            ]
-                    except (zipfile.BadZipFile, OSError):
-                        return "Не удалось прочитать архив"
+            with tempfile.TemporaryDirectory(dir=DB_FILE.parent, prefix="mra-import-") as tmp:
+                stage = Path(tmp)
+                tmp_db = stage / EXPORT_DB_ENTRY
+                with ExitStack() as stack:
+                    archive = None
+                    if zipfile.is_zipfile(source):
+                        archive = stack.enter_context(zipfile.ZipFile(source))
+                        if EXPORT_DB_ENTRY not in archive.namelist():
+                            return f"В архиве нет базы ({EXPORT_DB_ENTRY})"
+                        with archive.open(EXPORT_DB_ENTRY) as src, tmp_db.open("wb") as dst:
+                            shutil.copyfileobj(src, dst)
+                    else:
+                        shutil.copyfile(source, tmp_db)
+
+                    # Миграции и чтение идут на копии. _load создаёт новые списки.
+                    candidate = copy(self)
+                    with closing(sqlite3.connect(tmp_db)) as check:
+                        candidate._conn = check
+                        tables = {row[0] for row in check.execute(
+                            "SELECT name FROM sqlite_master WHERE type = 'table'"
+                        )}
+                        if not REQUIRED_TABLES <= tables:
+                            return "Это не база Music Rating"
+                        if check.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                            return "Файл повреждён или это не база SQLite"
+                        check.execute("PRAGMA journal_mode = DELETE")
+                        candidate._ensure_schema()
+                        if candidate._meta_get("seeded") is None:
+                            candidate._meta_set("seeded", "1")
+                        candidate._load(validating=True)
+
+                    covers = stage / "covers"
+                    covers.mkdir()
+                    referenced = candidate._referenced_image_names()
+                    if archive is not None:
+                        for entry in archive.infolist():
+                            name = entry.filename.removeprefix(EXPORT_COVERS_PREFIX)
+                            if (not entry.filename.startswith(EXPORT_COVERS_PREFIX)
+                                    or name not in referenced or name in ("", ".", "..")
+                                    or ":" in name or Path(name).name != name or Path(name).is_reserved()):
+                                continue
+                            if self._same_cover(archive, entry, COVERS_DIR / name):
+                                continue
+                            with archive.open(entry) as src, (covers / name).open("wb") as dst:
+                                shutil.copyfileobj(src, dst)
+                self._install_library(tmp_db, covers)
+                self.artists, self.albums = candidate.artists, candidate.albums
+                self.prune_covers()
+                return None
+        except (sqlite3.Error, ValueError, TypeError, IndexError, AttributeError):
+            return "Файл повреждён или это не база SQLite"
+        except (zipfile.BadZipFile, zlib.error, RuntimeError, EOFError):
+            return "Не удалось прочитать архив"
+        except OSError:
+            return "Не удалось записать базу на диск"
+
+    @staticmethod
+    def _same_cover(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, path: Path) -> bool:
+        """Не перезаписывать неизменённые изображения при повторном импорте."""
+        try:
+            if path.stat().st_size != entry.file_size:
+                return False
+            with path.open("rb") as current, archive.open(entry) as incoming:
+                while data := incoming.read(65536):
+                    if data != current.read(len(data)):
+                        return False
+                return not current.read(1)
+        except FileNotFoundError:
+            return False
+
+    def _install_library(self, tmp_db: Path, covers: Path) -> None:
+        """При отказе замены базы вернуть прежние обложки и открыть базу снова."""
+        originals = covers.parent / "originals"
+        originals.mkdir()
+        with ExitStack() as rollback:
+            COVERS_DIR.mkdir(exist_ok=True)
+            for image in covers.iterdir():
+                dest = COVERS_DIR / image.name
+                if dest.is_file():
+                    old = originals / image.name
+                    os.replace(dest, old)
+                    rollback.callback(os.replace, old, dest)
+                    os.replace(image, dest)
                 else:
-                    shutil.copyfile(source, tmp_db)
-            except OSError:
-                return "Не удалось прочитать файл"
+                    os.replace(image, dest)
+                    rollback.callback(dest.unlink, missing_ok=True)
 
-            # 2) Проверить структуру ДО подмены живой базы
-            try:
-                check = sqlite3.connect(tmp_db)
-                try:
-                    tables = {
-                        row[0] for row in check.execute(
-                            "SELECT name FROM sqlite_master "
-                            "WHERE type = 'table'"
-                        )
-                    }
-                    if not REQUIRED_TABLES <= tables:
-                        return "Это не база Music Rating"
-                finally:
-                    check.close()
-            except sqlite3.Error:
-                return "Файл повреждён или это не база SQLite"
-
-            # 3) Обложки из архива → data/covers (имена — только basename)
-            for name in cover_names:
-                try:
-                    with zipfile.ZipFile(source) as zf:
-                        data = zf.read(name)
-                    COVERS_DIR.mkdir(parents=True, exist_ok=True)
-                    (COVERS_DIR / Path(name).name).write_bytes(data)
-                except (OSError, zipfile.BadZipFile, KeyError):
-                    continue  # недостающая обложка — заглушка, не ошибка
-
-            # 4) Подменить живую базу. Соединение сначала закрывается —
-            #    на Windows открытый файл не заменить. Копия сначала в
-            #    соседний staging-файл, затем os.replace (атомарно);
-            #    если копирование оборвалось — старая база не тронута.
+            # Windows не позволяет заменить файл при открытом соединении.
             self._conn.close()
-            staging = DB_FILE.parent / (DB_FILE.name + ".new")
             try:
-                shutil.copyfile(tmp_db, staging)
-                os.replace(staging, DB_FILE)
-            except OSError:
-                staging.unlink(missing_ok=True)
-                return "Не удалось записать базу на диск"
+                os.replace(tmp_db, DB_FILE)
+                rollback.pop_all()
             finally:
                 self._conn = sqlite3.connect(DB_FILE)
-
-            # 5) Схема (на случай базы от старой версии) и перечитывание.
-            #    Засев демо-данными отменяется: у импортированной базы
-            #    своя история — пользователь мог сознательно выбрать
-            #    пустую базу.
-            self._ensure_schema()
-            if self._meta_get("seeded") is None:
-                self._meta_set("seeded", "1")
-            self._load()
-            # Картинки прежней библиотеки новой базе не нужны:
-            # всё, на что не ссылается импортированная база — мусор
-            self.prune_covers()
-            return None
-        finally:
-            tmp_db.unlink(missing_ok=True)
 
     # --- Перенос прежнего JSON ---------------------------------------------
     def _migrate_legacy_json(self) -> None:

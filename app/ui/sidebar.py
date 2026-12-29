@@ -49,13 +49,17 @@ class Sidebar(QFrame):
         layout.setContentsMargins(14, 20, 14, 14)
         layout.setSpacing(6)
         self._destinations: dict[str, HoverButton] = {}
-        caption = QLabel("Медиатека", self)
-        caption.setObjectName("sidebarCaption")
-        layout.addWidget(caption)
         for destination, title in (
-            ("home", "Главная"), ("recent", "Недавно оценённые"),
-            ("albums", "Альбомы"), ("artists", "Исполнители"),
+            ("", "Медиатека"),
+            ("home", "Главная"), ("albums", "Альбомы"), ("artists", "Исполнители"),
+            ("", "Прочее"),
+            ("recent", "Недавно оценённые"), ("suggestions", "Стоит оценить"),
         ):
+            if not destination:
+                caption = QLabel(title, self)
+                caption.setObjectName("sidebarCaption")
+                layout.addWidget(caption)
+                continue
             button = HoverButton(title, self, outline_radius=14)
             button.setIcon(line_icon(destination))
             button.setObjectName("navButton")

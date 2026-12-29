@@ -1,18 +1,22 @@
 """Перемещаемая обложка свёрнутого режима прослушивания."""
 
-from PySide6.QtCore import QEvent, QEasingCurve, QPoint, QPropertyAnimation, QRectF, QSize, Qt, QVariantAnimation, Signal
+from PySide6.QtCore import (
+    QAbstractAnimation, QEvent, QEasingCurve, QPoint, QPropertyAnimation, QRectF, QSize, Qt,
+    QVariantAnimation, Signal,
+)
 from PySide6.QtGui import QPainter, QPainterPath, QPixmap
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QStackedLayout, QWidget
+from PySide6.QtWidgets import QApplication, QGraphicsOpacityEffect, QHBoxLayout, QStackedLayout, QWidget
 
 from app.store import STORE
 from app.ui.widgets.art_cache import load_pixmap
 from app.ui.widgets.cover_view import CoverView
 from app.ui.widgets.glass import line_icon
 from app.ui.widgets.hoverable import HoverButton
-from app.ui.widgets.motion import fade_in, reduced_motion
+from app.ui.widgets.motion import configure_fade, reduced_motion
 
 SIZE = 128
 MARGIN = 16
+HOVER_FADE_MS = 180
 
 
 class MiniPlayer(QWidget):
@@ -37,6 +41,8 @@ class MiniPlayer(QWidget):
         self.cover = CoverView(self, radius=16)
         self.cover.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.controls = QWidget(self)
+        self.controls.setObjectName("miniPlayerControls")
+        self.controls.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         buttons = QHBoxLayout(self.controls)
         buttons.setContentsMargins(8, 8, 8, 8)
         buttons.setSpacing(6)
@@ -47,9 +53,19 @@ class MiniPlayer(QWidget):
         self.restore_button.clicked.connect(self.restore_requested.emit)
         self.pause_button.clicked.connect(self.toggle_requested.emit)
 
-        self._pages = QStackedLayout(self)
-        self._pages.addWidget(self.cover)
-        self._pages.addWidget(self.controls)
+        # Обложка остаётся под кнопками при обоих направлениях перехода.
+        layers = QStackedLayout(self)
+        layers.setStackingMode(QStackedLayout.StackingMode.StackAll)
+        layers.addWidget(self.cover)
+        layers.addWidget(self.controls)
+        layers.setCurrentWidget(self.controls)
+        self._opacity = QGraphicsOpacityEffect(self.controls)
+        self._opacity.setOpacity(0.0)
+        self.controls.setGraphicsEffect(self._opacity)
+        self._fade = QPropertyAnimation(self._opacity, b"opacity", self)
+        configure_fade(self._fade, ms=HOVER_FADE_MS)
+        self._fade.finished.connect(self._finish_fade)
+        self.controls.hide()
         for target in (self, self.controls, self.restore_button, self.pause_button):
             target.installEventFilter(self)
         self.hide()
@@ -65,9 +81,10 @@ class MiniPlayer(QWidget):
         return button
 
     def open(self, album) -> None:
+        self.cover.set_red_glow(album.pinned_last)
         self.cover.set_placeholder(album.cover_letter, album.cover_color)
         self.cover.set_photo(load_pixmap(STORE.resolve(album.cover_path)))
-        self._pages.setCurrentWidget(self.cover)
+        self._set_hovered(False, animate=False)
         self.reposition()
         self.show()
         self.raise_()
@@ -96,17 +113,34 @@ class MiniPlayer(QWidget):
             self._snap.stop()
             self.move(self._corner_position())
 
+    def _set_hovered(self, hovered: bool, *, animate: bool = True) -> None:
+        if not animate or reduced_motion() or self._opacity.opacity() == float(hovered):
+            self._fade.stop()
+            self._opacity.setOpacity(float(hovered))
+            self.controls.setVisible(hovered)
+            return
+        self.controls.show()
+        # При быстром движении курсора продолжаем с текущей прозрачности.
+        direction = QAbstractAnimation.Direction
+        self._fade.setDirection(direction.Forward if hovered else direction.Backward)
+        if self._fade.state() != QAbstractAnimation.State.Running:
+            self._fade.start()
+
+    def _finish_fade(self) -> None:
+        if self._fade.direction() == QAbstractAnimation.Direction.Backward:
+            self.controls.hide()
+
     def enterEvent(self, event) -> None:
         super().enterEvent(event)
-        self._pages.setCurrentWidget(self.controls)
-        fade_in(self.controls)
+        self._set_hovered(True)
 
     def leaveEvent(self, event) -> None:
         super().leaveEvent(event)
         if not self._dragging:
-            self._pages.setCurrentWidget(self.cover)
+            self._set_hovered(False)
 
     def hideEvent(self, event) -> None:
+        self._set_hovered(False, animate=False)
         self._press = None
         self._dragging = False
         self._snap.stop()
@@ -141,6 +175,8 @@ class MiniPlayer(QWidget):
             self._press = None
             if self._dragging:
                 self._dragging = False
+                if not self.rect().contains(self.mapFromGlobal(event.globalPosition().toPoint())):
+                    self._set_hovered(False)
                 self.setCursor(Qt.CursorShape.OpenHandCursor)
                 midpoint = self.parentWidget().rect().center()
                 center = self.geometry().center()

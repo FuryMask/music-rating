@@ -115,6 +115,8 @@ def snapshot_library(store) -> list[LibraryItem]:
             "tracks": [{"title": track.title, "artists": [artist.name for artist in track.artists]}
                        for track in album.tracks],
         }
+        if album.recommendation:
+            payload["recommendation"] = album.recommendation.payload()
         if album.release_type:
             payload["release_type"] = album.release_type
         if album.excluded_tracks:

@@ -5,18 +5,20 @@ import json
 import os
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QBuffer, QIODevice
+from shiboken6 import isValid
+from PySide6.QtCore import QBuffer, QEvent, QIODevice
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLineEdit, QPushButton
+from PySide6.QtWidgets import QApplication, QLineEdit, QPushButton, QWidget
 
 ROOT = Path(__file__).resolve().parents[1]
 if os.environ.get("MUSICRATING_CHECK_ROOT") != str(ROOT):
@@ -24,10 +26,11 @@ if os.environ.get("MUSICRATING_CHECK_ROOT") != str(ROOT):
 sys.path.insert(0, str(ROOT))
 
 from app.models import AlbumDraft, ArtistDraft, TrackDraft
-from app.services.cloud_library import ANNUAL_RECAPS, SHARED_ARTWORK, SHARED_STATUS, SHARED_UPLOAD, CloudLibrary, CloudSession
+from app.services.cloud_library import ANNUAL_RECAPS, SHARED_ARTWORK, SHARED_STATUS, SHARED_UPLOAD, CloudError, CloudLibrary, CloudSession
 from app.services.shared_library import baseline, comparison_items, download_plan, upload_plan
 from app.store import COVERS_DIR, MusicStore, STORE
 from app.theme import BG_MAIN, apply_theme, themed_color
+from app.ui.dialogs.cloud_upload_dialog import CloudUploadDialog
 from app.ui.main_window import MainWindow
 
 USER_ID = "33d07720-0f58-45c2-aa60-4767541747c2"
@@ -136,6 +139,82 @@ class CloudUploadTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.qt = QApplication([])
         apply_theme(cls.qt)
+
+    def test_late_cloud_responses_after_window_deletion(self) -> None:
+        # Задерживаем ответ до уничтожения родительского окна. Future передаёт
+        # исключение из фонового потока в тест вместо вывода только в консоль.
+        for case in ("success", "failure", "renew", "progress", "operation"):
+            with self.subTest(case=case), ThreadPoolExecutor(max_workers=1) as workers:
+                parent = QWidget()
+                dialog = CloudUploadDialog(parent)
+                dialog._session = CloudSession(USER_ID, TOKEN)
+                cloud = Mock()
+                dialog._cloud = cloud
+                entered, release = Event(), Event()
+                report = dialog._progress_reporter()
+                done = Mock()
+
+                def delayed(*_args):
+                    entered.set()
+                    if not release.wait(5):
+                        raise AssertionError("Не дождались удаления окна")
+                    if case == "failure":
+                        raise CloudError("Offline")
+                    if case == "renew":
+                        return CloudSession(USER_ID, "fresh")
+                    if case == "progress":
+                        report(1, 2)
+                    return {"members": []}
+
+                cloud.renew.return_value = dialog._session
+                if case == "renew":
+                    cloud.renew.side_effect = delayed
+                else:
+                    cloud.shared_status.side_effect = delayed
+                with patch("app.ui.dialogs.cloud_upload_dialog.QThreadPool") as pool:
+                    if case in ("operation", "progress"):
+                        dialog._run("", delayed, done)
+                    else:
+                        dialog.poll()
+                    run = pool.globalInstance.return_value.start.call_args.args[0]
+                    future = workers.submit(run)
+                    try:
+                        self.assertTrue(entered.wait(3))
+                        parent.deleteLater()
+                        self.qt.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                        self.assertFalse(isValid(dialog))
+                    finally:
+                        release.set()
+                    future.result(timeout=3)
+                self.qt.processEvents()
+                done.assert_not_called()
+                cloud.annual_recaps.assert_not_called()
+                if case == "renew":
+                    cloud.shared_status.assert_not_called()
+
+    def test_monitoring_survives_dialog_close_but_stops_on_exit(self) -> None:
+        window = MainWindow()
+        self.addCleanup(window.close)
+        dialog = window._cloud_upload
+        window.show()
+        dialog._session = CloudSession(USER_ID, TOKEN)
+        dialog._cloud = Mock()
+        dialog._cloud.renew.return_value = dialog._session
+        dialog._cloud.shared_status.return_value = {
+            "members": [{"id": USER_ID, "name": "Участник"}], "shared": [], "personal": [],
+        }
+        dialog._cloud.annual_recaps.return_value = {}
+        dialog.start_monitoring()
+        self.assertTrue(wait_for(lambda: dialog.confirm_title.text() == "Базы совпадают"))
+        dialog.fetch_close_button.click()
+        self.assertFalse(dialog.isVisible())
+        self.assertTrue(dialog._poll_timer.isActive())
+        self.assertTrue(wait_for(lambda: not dialog._polling))
+        dialog._cloud.shared_status.return_value = {"members": [{"id": USER_ID, "name": "Новое имя"}]}
+        dialog.poll()
+        self.assertTrue(wait_for(lambda: dialog.members().get(USER_ID) == "Новое имя"))
+        window.close()
+        self.assertFalse(dialog._poll_timer.isActive())
 
     def test_annual_recaps_load_for_each_account_without_local_files(self) -> None:
         cover = QImage(4, 4, QImage.Format.Format_RGB32)

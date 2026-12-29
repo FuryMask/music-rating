@@ -10,6 +10,24 @@ from app.ui.widgets.hoverable import HoverButton
 from app.ui.widgets.motion import fade_in
 
 
+class NoteTimeButton(HoverButton):
+    """Тайминг остаётся читаемым, даже когда перемотка недоступна."""
+
+    def __init__(self, style: str) -> None:
+        super().__init__(outline_radius=6)
+        self.setObjectName(style)
+        self.setAutoDefault(False)
+
+    def set_time(self, seconds: int) -> None:
+        self.setText(time_label(seconds))
+        self.setAccessibleName(f"Перейти к {self.text()}")
+
+    def set_available(self, available: bool) -> None:
+        self.setEnabled(available)
+        self.setCursor(Qt.CursorShape.PointingHandCursor if available else Qt.CursorShape.ArrowCursor)
+        self.setToolTip("Перейти к этому моменту" if available else "Перемотка этого трека недоступна")
+
+
 class _Marker(QPushButton):
     hovered = Signal()
     left = Signal()
@@ -43,6 +61,7 @@ class NoteMarkers(QFrame):
         self.setFixedWidth(320)
         self.slider = slider
         self.timeline = slider.parentWidget()
+        self._dialog = dialog
         self.account = dialog.account if dialog else None
         self._user = ""
         self._key = None
@@ -61,6 +80,7 @@ class NoteMarkers(QFrame):
         self._received.connect(self._loaded, Qt.ConnectionType.QueuedConnection)
         if dialog:
             dialog.notes_changed.connect(self._changed)
+            dialog.seek_requested.connect(self._seek)
             self.account.session_changed.connect(self._account_changed)
         slider.installEventFilter(self)
         self.timeline.installEventFilter(self)
@@ -72,8 +92,8 @@ class NoteMarkers(QFrame):
         layout.setSpacing(7)
         header = QHBoxLayout()
         header.setSpacing(5)
-        self.time = QLabel()
-        self.time.setObjectName("markerTime")
+        self.time = NoteTimeButton("markerTime")
+        self.time.clicked.connect(self._seek_current)
         header.addWidget(self.time)
         self.author = QLabel()
         self.author.setTextFormat(Qt.TextFormat.PlainText)
@@ -136,8 +156,26 @@ class NoteMarkers(QFrame):
             self._generation += 1
             self._refresh.stop()
             self._notes = []
+            self._sync_seek()
             self._place_dots()
         self.resume()
+
+    def _sync_seek(self) -> None:
+        key = self._key if self._user and self.slider.isEnabled() else None
+        self.time.set_available(key is not None)
+        if self._dialog:
+            self._dialog.set_seekable_track(key)
+
+    def _seek_current(self) -> None:
+        if self._anchor is not None:
+            self._seek(self._key, self.note.position_s)
+
+    def _seek(self, key, seconds: int) -> None:
+        if not key or key != self._key or not self._user or not self.slider.isEnabled():
+            return
+        self.dismiss()
+        # Тот же путь, что при перемотке стрелками, включая автопаузу.
+        self.slider.setValue(seconds * 1000)
 
     def _load(self) -> None:
         if not self._key or not self._user or not self.parentWidget().isVisible():
@@ -213,7 +251,9 @@ class NoteMarkers(QFrame):
             self.dots.append(dot)
 
     def eventFilter(self, watched, event) -> bool:
-        if watched is self.slider and event.type() in (QEvent.Type.Move, QEvent.Type.Resize):
+        if watched is self.slider and event.type() == QEvent.Type.EnabledChange:
+            self._sync_seek()
+        elif watched is self.slider and event.type() in (QEvent.Type.Move, QEvent.Type.Resize):
             self._place_dots()
         elif watched is self.timeline and event.type() == QEvent.Type.Move:
             if self.isVisible():
@@ -248,7 +288,7 @@ class NoteMarkers(QFrame):
         for widget in (self.prev, self.number, self.next):
             widget.setVisible(len(notes) > 1)
         self.number.setText(f"{self._index + 1}/{len(notes)}")
-        self.time.setText(time_label(self.note.position_s))
+        self.time.set_time(self.note.position_s)
         name = self.account.rating_members().get(self.note.author_id) or self.note.author_name
         self.author.setText(self.author.fontMetrics().elidedText(
             name, Qt.TextElideMode.ElideRight, 115 if len(notes) > 1 else 185))

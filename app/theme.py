@@ -240,7 +240,22 @@ QLabel {{
     border-radius: 16px;
 }}
 #notePopup QTextEdit, #notePopup QTextEdit QWidget {{ background: transparent; border: none; padding: 0; }}
-#markerTime {{ color: {ACCENT}; font-weight: 700; padding-right: 4px; }}
+#markerTime, #dialogCard #noteTime {{
+    color: {ACCENT};
+    font-family: "Segoe UI";
+    font-size: 13px;
+    font-weight: 700;
+    padding: 3px 6px;
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+}}
+#markerTime:enabled, #dialogCard #noteTime:enabled {{ background: {ACCENT_SOFT}; }}
+#markerTime:enabled:hover, #markerTime:focus,
+#dialogCard #noteTime:enabled:hover, #dialogCard #noteTime:focus {{
+    background: {BG_HOVER};
+    color: {TEXT};
+}}
 #markerAuthor {{ font-weight: 600; }}
 #markerHint {{ color: {TEXT_MUTED}; font-size: 11px; }}
 #markerControl {{
@@ -884,11 +899,6 @@ QLabel#listTitle {{
 #dialogCard #noteEditor {{ padding: 9px; }}
 #dialogCard #noteEditor:focus {{ border-color: {ACCENT_BORDER}; }}
 #dialogCard #noteAuthor {{ font-weight: 600; }}
-#dialogCard #noteTime {{
-    color: {ACCENT};
-    font-weight: 700;
-    padding-right: 6px;
-}}
 #noteAction, #noteRemove {{
     background: transparent;
     color: {ACCENT};
@@ -1297,6 +1307,29 @@ QLabel#autoMarkBadge[mark="bad"] {{
 }}
 
 /* ---------- Итоги: статистика ---------- */
+#ratingChart {{
+    background-color: {BG_CARD};
+    border: 1px solid {BORDER_SOFT};
+    border-radius: 18px;
+}}
+#chartHeading {{
+    font-size: 16px;
+    font-weight: 700;
+}}
+#chartSeries {{
+    color: {TEXT};
+    background: {BG_INPUT};
+    border: 1px solid {BORDER};
+    border-radius: 12px;
+    padding: 6px 12px;
+    font-size: 13px;
+}}
+#chartSeries:hover, #chartSeries:focus {{ border-color: {FOCUS}; }}
+#chartSeries:checked {{
+    background: {ACCENT_SOFT};
+    border-color: {ACCENT};
+}}
+
 #statsRow {{
     background: transparent;
     font-size: 13px;
@@ -1361,7 +1394,7 @@ QAbstractScrollArea::corner {{ background: transparent; }}
 
 #albumImportOverlay {{ background-color: rgba(0, 0, 0, 85); }}
 
-#miniPlayer {{
+#miniPlayer, #miniPlayerControls {{
     background-color: {BG_CARD};
     border: 1px solid {BORDER};
     border-radius: 16px;

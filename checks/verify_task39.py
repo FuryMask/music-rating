@@ -839,8 +839,31 @@ check("сворачивание завершается показом мини-�
 check("мини-плеер оставляет медиасессию и шкалу трека активными",
       mini.isVisible() and not wizard.isVisible() and player._generation == generation
       and player._poll.isActive() and player.progress.value() == 111_000)
-position = QPointF(mini.rect().center())
-mini.enterEvent(QEnterEvent(position, position, QPointF(mini.mapToGlobal(mini.rect().center()))))
+with patch.dict(os.environ, {"MUSICRATING_REDUCED_MOTION": "1"}):
+    leave(mini)
+    check("без анимаций остаётся обложка", mini.cover.isVisible() and not mini.controls.isVisible())
+    enter(mini)
+    check("без анимаций сразу видны кнопки", mini.controls.isVisible() and mini._opacity.opacity() == 1)
+    leave(mini)
+
+enter(mini)
+fade = mini._fade
+fade.setCurrentTime(fade.duration() // 2)
+half = mini._opacity.opacity()
+check("над обложкой плавно проявляются обе кнопки",
+      mini.cover.isVisible() and mini.controls.isVisible() and 0 < half < 1)
+leave(mini)
+check("при уходе курсора прозрачность не скачет", mini._opacity.opacity() == half)
+fade.setCurrentTime(fade.duration() // 4)
+fading = mini._opacity.opacity()
+check("кнопки постепенно исчезают", 0 < fading < half and mini.controls.isVisible())
+enter(mini)
+check("повторное наведение продолжает анимацию с текущего кадра", mini._opacity.opacity() == fading)
+check("после наведения кнопки непрозрачны", wait_until(lambda: mini._opacity.opacity() == 1))
+leave(mini)
+check("после затухания кнопки скрыты и видна обложка",
+      wait_until(lambda: not mini.controls.isVisible()) and mini.cover.isVisible())
+enter(mini)
 check("над мини-плеером видны обе кнопки", mini.restore_button.isVisible() and mini.pause_button.isVisible())
 mini.pause_button.click()
 check("кнопка мини-плеера посылает паузу в текущую сессию", calls[-1] == "pause")

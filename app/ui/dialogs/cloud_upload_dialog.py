@@ -5,7 +5,10 @@ import sqlite3
 from time import monotonic, time
 from uuid import UUID
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QRegularExpression, QSettings, QThreadPool, QTimer, Qt, Signal
+from shiboken6 import isValid
+from PySide6.QtCore import (
+    QEvent, QPoint, QRect, QRegularExpression, QSettings, QThreadPool, QTimer, Qt, Signal, SignalInstance,
+)
 from PySide6.QtGui import QColor, QPainter, QPixmap, QRegularExpressionValidator
 from PySide6.QtWidgets import (
     QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QStackedWidget,
@@ -37,6 +40,7 @@ class CloudUploadDialog(QDialog):
     _progress_changed = Signal(int)
     _poll_finished = Signal(object, object)
     _session_refreshed = Signal(object)
+    comparison_finished = Signal()
     library_downloaded = Signal(int)
     members_changed = Signal(object)
     annual_recaps_changed = Signal()
@@ -67,6 +71,7 @@ class CloudUploadDialog(QDialog):
         self._auth_only = False
         self._compare_after_sign_in = False
         self._differences = []
+        self.finished.connect(self._on_dialog_closed, Qt.ConnectionType.QueuedConnection)
         self._finished.connect(self._on_finished, Qt.ConnectionType.QueuedConnection)
         self._progress_changed.connect(self._show_progress, Qt.ConnectionType.QueuedConnection)
         self._poll_finished.connect(self._on_polled, Qt.ConnectionType.QueuedConnection)
@@ -350,9 +355,26 @@ class CloudUploadDialog(QDialog):
             self.email_code.clear()
             super().reject()
 
+    def _on_dialog_closed(self) -> None:
+        # Дожидаемся обработки скачанной библиотеки. При повторном входе
+        # диалог уже открыт заново, а сверка ещё не завершена.
+        if not self.isVisible() and self.pages.currentWidget() is self.fetch_page:
+            self.comparison_finished.emit()
+
     def _show_progress(self, percent: int) -> None:
         if self._continuation is not None:
             self.progress.report(percent)
+
+    def _emit_from_worker(self, signal: SignalInstance, *args) -> None:
+        """Скрытый диалог продолжает работу, уничтоженному результат уже не нужен."""
+        if not isValid(self):
+            return
+        try:
+            signal.emit(*args)
+        except RuntimeError:
+            # GUI-поток мог удалить объект Qt между проверкой и отправкой.
+            if isValid(self):
+                raise
 
     def _progress_reporter(self):
         previous = -1
@@ -363,7 +385,7 @@ class CloudUploadDialog(QDialog):
             percent = done * 100 // (total + 1)
             if percent != previous:
                 previous = percent
-                self._progress_changed.emit(percent)
+                self._emit_from_worker(self._progress_changed, percent)
 
         return report
 
@@ -373,17 +395,18 @@ class CloudUploadDialog(QDialog):
         self.progress.begin()
         self.pages.setEnabled(False)
         self._set_status(status)
-        finished = self._finished.emit
 
         def execute() -> None:
+            if not isValid(self):
+                return
             try:
                 result = operation()
             except CloudError as error:
-                finished(None, error)
+                self._emit_from_worker(self._finished, None, error)
             except (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError):
-                finished(None, CloudError("Не удалось подготовить данные библиотеки."))
+                self._emit_from_worker(self._finished, None, CloudError("Не удалось подготовить данные библиотеки."))
             else:
-                finished(result, None)
+                self._emit_from_worker(self._finished, result, None)
 
         if self._polling:
             self._deferred_operation = execute
@@ -588,7 +611,7 @@ class CloudUploadDialog(QDialog):
             raise CloudError("Войдите в облачный аккаунт.", expired=True)
         renewed = self._cloud.renew(session)
         if renewed is not session:
-            self._session_refreshed.emit(renewed)
+            self._emit_from_worker(self._session_refreshed, renewed)
         return renewed
 
     def _set_members(self, members: dict[str, str], avatars: dict[str, str] | None = None) -> None:
@@ -679,6 +702,9 @@ class CloudUploadDialog(QDialog):
         self._poll_timer.start()
         self.compare()
 
+    def stop_monitoring(self) -> None:
+        self._poll_timer.stop()
+
     def poll(self) -> None:
         if self._polling or self._continuation is not None:
             return
@@ -691,13 +717,17 @@ class CloudUploadDialog(QDialog):
             self._next_recap_poll = now + (300 if self._annual_recaps else 60)
 
         def check() -> None:
+            if not isValid(self):
+                return
             recaps = None
             try:
                 session = self._active_session()
+                if not isValid(self):
+                    return
                 try:
                     status = self._cloud.shared_status(session)
                 except CloudError as error:
-                    if error.code != "PT403":
+                    if error.code != "PT403" or not isValid(self):
                         raise
                     try:
                         avatar = self._cloud.profile_avatar(session)
@@ -709,16 +739,16 @@ class CloudUploadDialog(QDialog):
                     recaps = {}
                 else:
                     directory = member_names(status), member_avatars(status)
-                    if load_recaps:
+                    if load_recaps and isValid(self):
                         try:
                             recaps = self._cloud.annual_recaps(session)
                         except CloudError as error:
                             if error.expired:
                                 raise
             except CloudError as error:
-                self._poll_finished.emit(None, error)
+                self._emit_from_worker(self._poll_finished, None, error)
             else:
-                self._poll_finished.emit((session.user_id, directory, recaps), None)
+                self._emit_from_worker(self._poll_finished, (session.user_id, directory, recaps), None)
 
         QThreadPool.globalInstance().start(check)
 

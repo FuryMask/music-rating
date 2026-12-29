@@ -1,5 +1,6 @@
 """Карточка облачного аккаунта и настройки Music Rating."""
 
+import sqlite3
 from datetime import datetime
 from pathlib import Path
 
@@ -486,8 +487,8 @@ class ProfileOverlay(QWidget):
             return  # пользователь отменил выбор — ничего не делаем
         try:
             STORE.export_library(Path(path_str))
-        except OSError as exc:
-            reason = exc.strerror or str(exc)
+        except (OSError, sqlite3.Error) as exc:
+            reason = getattr(exc, "strerror", None) or str(exc)
             notify(self, f"Не удалось сохранить: {reason}", KIND_ERROR)
             return
         notify(self, "База сохранена", KIND_SUCCESS)

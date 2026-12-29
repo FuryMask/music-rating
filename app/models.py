@@ -270,6 +270,43 @@ class AlbumRatings:
         return (best_index, best_average)
 
 
+@dataclass(frozen=True)
+class Recommendation:
+    author_id: str
+    author_name: str
+    priorities: dict[str, int]
+
+    def __post_init__(self) -> None:
+        if not self.author_id or self.author_id not in self.priorities or any(
+            not isinstance(key, str) or not key or type(value) is not int or not 1 <= value <= 99
+            for key, value in self.priorities.items()
+        ):
+            raise ValueError("Укажите приоритет от 1 до 99")
+
+    @property
+    def average(self) -> float:
+        return sum(self.priorities.values()) / len(self.priorities)
+
+    @property
+    def display_priority(self) -> str:
+        return f"{self.average:.2f}".rstrip("0").rstrip(".")
+
+    def payload(self) -> dict:
+        return {"author_id": self.author_id, "author_name": self.author_name,
+                "priorities": dict(self.priorities)}
+
+    @classmethod
+    def from_payload(cls, data: object) -> "Recommendation | None":
+        if not isinstance(data, dict) or not isinstance(data.get("priorities"), dict):
+            return None
+        votes = {key: value for key, value in data["priorities"].items()
+                 if isinstance(key, str) and key and type(value) is int and 1 <= value <= 99}
+        author = data.get("author_id")
+        if isinstance(author, str) and author in votes:
+            return cls(author, str(data.get("author_name") or "")[:100], votes)
+        return None
+
+
 @dataclass
 class Album:
     """Альбом в базе.
@@ -300,6 +337,15 @@ class Album:
     cloud_id: str = ""
     release_type: str = ""
     excluded_tracks: set[int] = field(default_factory=set)
+    recommendation: Recommendation | None = None
+
+    @property
+    def pinned_last(self) -> bool:
+        """Только NE FLAГSTRИК, включая вручную добавленную копию."""
+        return self.source_id == "spotify:1PA1WpPEvGZ8SE7CZMyFl9" or (
+            self.title.strip().casefold() == "ne flaгstrик"
+            and any(name.strip().casefold() == "jdflag" for name in self.artist_names)
+        )
 
     @property
     def artists_text(self) -> str:
