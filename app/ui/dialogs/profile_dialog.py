@@ -554,10 +554,11 @@ class ProfileOverlay(QWidget):
             self.lbl_stat_artist.setText("Любимый исполнитель: —")
         if stats.favorite_rating is not None:
             self.lbl_stat_rating.setText(
-                f"Любимая оценка: {stats.favorite_rating:.1f}"
+                f"Самая частая оценка: {stats.favorite_rating:.1f} "
+                f"({stats.favorite_rating_count} из {stats.track_count})"
             )
         else:
-            self.lbl_stat_rating.setText("Любимая оценка: —")
+            self.lbl_stat_rating.setText("Самая частая оценка: —")
         if stats.least_favorite_album is not None:
             title, average = stats.least_favorite_album
             self.lbl_stat_worst_album.setText(

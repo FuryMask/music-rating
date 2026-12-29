@@ -311,6 +311,16 @@ def recap_records(directory: Path, albums: list[Album], resolve_cover,
     return published
 
 
+def participant_years(records: dict[int, list[dict]], account_id: str, display_name: str) -> tuple[int, ...]:
+    """Только опубликованные итоги, в которых участник действительно ставил оценки."""
+    def has_votes(record: dict) -> bool:
+        column = _participant_column(record, account_id, display_name)
+        return column is not None and any(column < len(row) and row[column] is not None
+                                          for row in record["ratings"])
+
+    return tuple(year for year in sorted(records, reverse=True) if any(map(has_votes, records[year])))
+
+
 def recap_for_year(directory: Path, records: dict[int, list[dict]], year: int, *,
                    account_id: str = "", display_name: str = "") -> AnnualRecap:
     seen = {

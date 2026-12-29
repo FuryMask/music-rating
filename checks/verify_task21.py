@@ -108,14 +108,14 @@ STORE.add_artist("Зет")
 STORE.add_artist("Дабл-ю")
 
 album_a = STORE.add_album(AlbumDraft(
-    title="Альбом А", year="2020",
+    title="Альбом А", year="2020", artists=[ArtistDraft("Икс", existing=True)],
     tracks=[
         TrackDraft(title="Т1", artists=[ArtistDraft(name="Икс", existing=True)]),
         TrackDraft(title="Т2", artists=[ArtistDraft(name="Игрек", existing=True)]),
     ],
 ))
 album_b = STORE.add_album(AlbumDraft(
-    title="Альбом Б", year="2021",
+    title="Альбом Б", year="2021", artists=[ArtistDraft("Зет", existing=True)],
     tracks=[
         TrackDraft(title="Б1", artists=[ArtistDraft(name="Икс", existing=True)]),
         TrackDraft(title="Б2", artists=[ArtistDraft(name="Зет", existing=True)]),
@@ -155,9 +155,9 @@ check("count=2", s.rated_count == 2)
 check("любимый альбом А 8.0", s.favorite_album == ("Альбом А", 8.0))
 check("нелюбимый альбом Б 7.0", s.least_favorite_album == ("Альбом Б", 7.0))
 check("любимая оценка 8.0 (2 раза)", s.favorite_rating == 8.0)
-check("любимый исполнитель Икс 8.5", s.favorite_artist == ("Икс", 8.5))
-check("нелюбимый исполнитель Зет 5.0",
-      s.least_favorite_artist == ("Зет", 5.0))
+check("любимый исполнитель по альбому А — Икс 8.0", s.favorite_artist == ("Икс", 8.0))
+check("нелюбимый исполнитель по альбому Б — Зет 7.0",
+      s.least_favorite_artist == ("Зет", 7.0))
 
 # В: 6.0 → ничья с 5.0/9.0 не влияет; Г: 9.0 → ничья 2-2 с 8.0 → выше (9.0)
 STORE.rate_album(album_c, ["Тестер"], [[6.0]])

@@ -52,6 +52,7 @@ class Sidebar(QFrame):
         for destination, title in (
             ("", "Медиатека"),
             ("home", "Главная"), ("albums", "Альбомы"), ("artists", "Исполнители"),
+            ("", "Сеть"), ("members", "Участники"),
             ("", "Прочее"),
             ("recent", "Недавно оценённые"), ("suggestions", "Стоит оценить"),
         ):
